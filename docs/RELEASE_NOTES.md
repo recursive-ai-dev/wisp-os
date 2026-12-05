@@ -1,3 +1,58 @@
+# WISP OS v1.5.0
+
+Horizons 1–3, targeting x86_64 UEFI. (The v1.2.0 release-engineering notes
+follow below.)
+
+## Changes
+
+- **Horizon 1 — voice & door.** 16550 COM1 serial console with a 32 KiB
+  diagnostic log ring (`dmesg`); UEFI Runtime Services preserved across
+  `exit_boot_services` with `reboot`/`poweroff`/`halt`; wall-clock time from a
+  pre-exit RTC snapshot with CMOS fallback, monotonic tick progression, an
+  optional `sys.tz` offset and a `date` command; shell comfort (Tab
+  completion, paged `cat`, `help <cmd>`, `lspci`, 200-row scrollback,
+  first-line app descriptions in `ls`, `sys.autorun`); keyboard layout tables
+  for `us`, `uk`, `de`, `fr`, `es`, `dvorak` and `colemak` across PS/2 and USB
+  HID with Shift/AltGr/Caps Lock (`keymap`, persisted in `sys.keymap`); and a
+  PC-speaker `beep(hz, ms)` builtin via PIT channel 2 with Esc interruption.
+- **Horizon 2 — language.** Wisp 1.4: soft builtin dispatch so user `fn`/`let`
+  bindings shadow post-1.1 builtins; bitwise builtins (`band`, `bor`, `bxor`,
+  `bnot`, `shl`, `shr`, `lshr`, `rgb_parts`); formatting (`pad_left`,
+  `pad_right`, `hex`, `bin`, `int`, `fixed`, `fmt`); integer helpers
+  (`divmod`, `pow`, `isqrt`, `muldiv`, variadic `min`/`max`, `sum`);
+  `pcall`/`error` with uncatchable Esc and OOM paths; richer diagnostics
+  (token columns, source lines with carets, call-stack traces, module
+  attribution); modules via `import(name)` with `LIB/*.wisp` in the boot
+  snapshot and cycle detection; a standard library in `esp/LIB/`; compound
+  assignments and `enumerate`/`last`; an updated EBNF grammar and a Horizon 2
+  host conformance suite.
+- **Horizon 3 — autonomy.** Save format v3 with multi-slot chained values up
+  to 64 KiB, backward-compatible with v2 and exhaustively crash-tested; a 64
+  KiB multi-slot program store with `rm`/`cp`/`mv`/`cat`/`export` shell
+  commands; Wisp Studio v3 with F4 search and F7 go-to-line; and sandboxed
+  `file.read_file`/`write_file`/`append_file`/`list_files`/`delete_file`
+  builtins over `file.<name>` records on the save disk.
+
+A post-1.5.0 local-LLM inference prototype was reviewed and **dropped**: it
+contradicted the documented roadmap (LLM-scale inference remains a non-goal in
+`docs/MANUAL.md`), never compiled, and carried unresolved spec gaps. No `llm`
+code path exists in the tree. See the resolution record in `TODO.md`.
+
+## Verification
+
+`./build.sh` (release, `x86_64-unknown-uefi`, `--locked`) passes and the host
+suite passes 346 tests with 0 failures. The v1.2.0 QEMU suites (acceptance,
+fault, AHCI, IDE, NVMe, USB, installer) are unchanged by these features and
+remain the regression baseline; see the v1.2.0 notes below for their evidence.
+
+## Distribution
+
+Assets follow the same naming as v1.2.0 with the new version
+(`wisp-os-v1.5.0-*`), produced by `scripts/make_release.sh [--iso]` with
+SHA-256 manifests and `BUILD_INFO.json` provenance.
+
+---
+
 # WISP OS v1.2.0
 
 Release engineering sprint, 2026-11-03. Target: x86_64 UEFI.

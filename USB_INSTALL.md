@@ -17,14 +17,14 @@ This needs Python 3 and `xorriso`, plus the usual Rust build tools. Use
 `--skip-build` to package an existing `esp/EFI/BOOT/BOOTX64.EFI`, or
 `--output /path/wisp-live.iso` to choose the output file. No root access,
 mount operation or additional Python packages are needed. The default
-output is `dist/wisp-os-v1.2.0-live.iso` and its `.sha256` file. The ISO has
+output is `dist/wisp-os-v1.5.0-live.iso` and its `.sha256` file. The ISO has
 both an EFI El Torito entry for optical/VM boot and a GPT EFI partition
 for USB image-writing tools. Secure Boot requirements still apply.
 
 For a VM trial with a separate, disposable image destination:
 
 ```bash
-UEFI_SHELL_DISPLAY=gui WISP_ISO=dist/wisp-os-v1.2.0-live.iso ./run.sh
+UEFI_SHELL_DISPLAY=gui WISP_ISO=dist/wisp-os-v1.5.0-live.iso ./run.sh
 ```
 
 The runner creates `install.img` at 128 MiB if missing. Select another
@@ -102,7 +102,7 @@ The scripts follow the same two-step pattern and the same safety philosophy:
 
 `esp/EFI/BOOT/BOOTX64.EFI` must exist -- that's what gets copied onto the
 stick, along with everything in `esp/APPS/`. A release archive
-(`wisp-os-v1.2.0.tar.gz` / `.zip`) ships it prebuilt (check it with
+(`wisp-os-v1.5.0.tar.gz` / `.zip`) ships it prebuilt (check it with
 `sha256sum -c SHA256SUMS` in the extracted folder); from a source checkout,
 run `./build.sh` first (see the main `README`/`CHANGES.md`).
 

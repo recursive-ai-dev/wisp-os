@@ -1,4 +1,5 @@
 # WISP OS Horizons 1–3 Expansion Ledger (v1.3.0 → v1.5.0)
+_Tracks Horizons 1–3. The post-1.5.0 local-LLM WIP was reviewed and dropped on 2026-12-05; see the resolution record at the bottom._
 
 Status flow: `PENDING → IN_PROGRESS → VERIFIED`; `BLOCKED` requires an external dependency.
 Blueprint: `implementation_plan.md` and `docs/MANUAL.md` (Chapters 42–44).
@@ -29,6 +30,29 @@ Blueprint: `implementation_plan.md` and `docs/MANUAL.md` (Chapters 42–44).
 - **H3-4** (`VERIFIED`): Program store v3 (64 KiB multi-slot sources in `src/projects.rs`) and shell file commands: `rm`, `cp`, `mv`, `cat`, `export <name>`.
 - **H3-5** (`VERIFIED`): Wisp Studio v3 (`src/ide.rs`, `src/editor.rs`): 64 KiB buffer cap, F4 search (`search_next`), F7 go-to-line, and built-in/keyword syntax coloring.
 - **H3-6** (`VERIFIED`): Sandboxed file builtins (`file.<name>` namespace): `read_file`, `write_file`, `append_file`, `list_files`, `delete_file`.
+
+## Post-1.5.0 — Local LLM Inference (resolved: DROPPED, 2026-12-05)
+
+Decision: the uncommitted `src/llm/` module (~2100 lines) and its shell wiring were removed. The
+module contradicted the documented roadmap (`docs/MANUAL.md` Ch. 47 keeps "LLM-scale inference" in
+the non-goals table and there is no tokenizer/attention/LLM path by design), had never compiled, and
+carried unresolved spec gaps (no real BPE merges, approximate Q4_K only, unhandled Q5_K/Q6_K/Q2_K/
+Q3_K, per-token weight clones). Adopting it would have required revising the manual plus a full
+implementation and verification effort; the direction was therefore rejected rather than parked.
+
+Record of the removal:
+- `src/llm/` (gguf, qwen3, tokenizer, tensor, kv_cache, sampler, mod) deleted; it was untracked and
+  is preserved only as a session-local snapshot at `/tmp/wisp-llm-wip-backup.tar.gz`.
+- `mod llm;` in `src/main.rs` and the `llm` command (dispatch, help text, `SHELL_COMMANDS` entry,
+  `cmd_llm`) in `src/shell.rs` reverted to the committed v1.5.0 state (`git checkout`).
+- Former items LLM-1 (GGUF loader), LLM-2 (dequantization), LLM-3 (Qwen3 forward pass), LLM-4
+  (tokenizer), LLM-5 (sampling/KV cache), LLM-6 (shell integration) and LLM-7 (verification) are
+  closed as dropped; no `llm` command or code path remains in the tree.
+
+- **DOC-1** (`VERIFIED`): Version/doc drift. `README.md` updated from v1.2.0 to v1.5.0: documents
+  Horizons 1–3 features (serial/dmesg, power commands, RTC/date, keymaps, beep, Wisp 1.4 language,
+  Studio v3, save format v3), the current shell command set (no `llm`), and the v1.5.0 version line.
+  `Cargo.toml` stays at 1.5.0.
 
 ---
 

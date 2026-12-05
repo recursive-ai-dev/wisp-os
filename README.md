@@ -1,4 +1,4 @@
-# WISP OS v1.2.0
+# WISP OS v1.5.0
 
 A freestanding x86_64 kernel that boots directly on UEFI firmware (or in
 QEMU/OVMF) and *becomes* the machine's whole environment: no underlying
@@ -24,7 +24,7 @@ was designed around: see `USB_INSTALL.md`'s "No networking, by design".
 
 ## Quick start
 
-A release archive (`wisp-os-v1.2.0.tar.gz` / `.zip`) already contains a
+A release archive (`wisp-os-v1.5.0.tar.gz` / `.zip`) already contains a
 prebuilt `esp/EFI/BOOT/BOOTX64.EFI`: to boot real hardware without
 installing Rust at all, copy the `esp/` directory onto a FAT32 USB stick
 (or use the installer scripts -- see `USB_INSTALL.md`). Verify the files
@@ -44,7 +44,7 @@ To build the live installer ISO (Python 3 and `xorriso` required):
 
 ```bash
 ./scripts/make_iso.sh
-UEFI_SHELL_DISPLAY=gui WISP_ISO=dist/wisp-os-v1.2.0-live.iso ./run.sh
+UEFI_SHELL_DISPLAY=gui WISP_ISO=dist/wisp-os-v1.5.0-live.iso ./run.sh
 ```
 
 This creates a separate 128 MiB `install.img` destination for the VM. At
@@ -76,25 +76,47 @@ bundled WISP programs, and `run hello` (or `guess`, `oracle`,
 WISP prompt that runs each line as you type it -- the way to try the
 language, or write a quick program, on the machine itself. Every line of
 input can be edited with the arrow keys, Home, End and Delete, and Up/Down
-recall earlier lines at the `>` and `wisp>` prompts.
+recall earlier lines at the `>` and `wisp>` prompts; Tab completes commands
+and app names, and `help <cmd>` explains one command.
+
+New shell conveniences in v1.5.0: `date` shows wall-clock time (RTC with
+an optional `sys.tz` minute offset), `dmesg` prints the 32 KiB kernel log
+ring, `lspci` lists PCI/VMD devices, `keymap` switches between `us`, `uk`,
+`de`, `fr`, `es`, `dvorak` and `colemak` layouts (persisted in `sys.keymap`),
+and `reboot`/`poweroff`/`halt` hand the machine back to the firmware.
+
+The WISP language itself grew to v1.4: `pcall(f, ...)` and `error(msg)`
+for catching failures, modules via `import(name)` evaluated once per
+session with a bundled standard library in `LIB/` (`strings`, `math`,
+`collections`, `fixed`, `text`), bitwise builtins (`band`, `bor`, `bxor`,
+`bnot`, `shl`, `shr`, `lshr`, `rgb_parts`), formatting builtins
+(`pad_left`, `pad_right`, `hex`, `bin`, `int`, `fixed`, `fmt`), integer
+helpers (`divmod`, `pow`, `isqrt`, `muldiv`, variadic `min`/`max`, `sum`),
+compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`), `enumerate(list)` and
+`last(list)`, richer error diagnostics with source lines and call traces,
+a `beep(hz, ms)` PC-speaker builtin, and sandboxed
+`file.read_file`/`write_file`/`append_file`/`list_files`/`delete_file`
+builtins that work on the save disk.
 
 `ide` opens **Wisp Studio**, the built-in editor, on `main`; `ide hello`
 (or `edit hello`) opens a saved program or bundled example. New names
 start empty. Studio has line numbers, syntax colors, automatic indentation,
 and scrolling with arrows and Page Up/Down. **F2 saves, F3 opens or creates,
-F5 runs, F6 checks syntax, F1 shows help, and F10 or Esc leaves.** Leaving
+F4 searches forward (Enter repeats the last search), F5 runs, F6 checks
+syntax, F7 jumps to a line, F1 shows help, and F10 or Esc leaves.** Leaving
 or opening another program with unsaved edits offers Save, Discard or Cancel.
 Run output stays visible until a keypress; errors select their source line.
 
-Saved programs use `prog.<name>` keys on the selected save disk and survive
+Saved programs use multi-slot records in save format v3 and survive
 reboots. A blank disk needs the shell's `format` command first. Names are
 1-27 ASCII letters, digits, underscores or hyphens; `.wisp` is optional.
-Studio edits up to 16 KiB, while current save slots hold **4042 source bytes**;
-larger buffers can run but cannot be saved. Without persistence, editing
-and running work in memory. `ls` shows bundled and saved origins,
-`ls PROGRAMS` lists saved sources, and `run <name>` prefers a saved program
-over a bundled app of the same name. Boot-volume `APPS` files stay unchanged.
-Remove a saved program with `delete prog.<name>`; source export is not yet available.
+Studio and saved sources hold up to **64 KiB**. `ls` shows bundled and
+saved origins, `ls PROGRAMS` lists saved sources, and `run <name>` prefers
+a saved program over a bundled app of the same name. Boot-volume `APPS`
+files stay unchanged. Saved programs can be managed from the shell:
+`cat <name>` prints a source, `cp`/`mv` copy and rename, `rm` deletes,
+and `export <name>` emits the source (framed with BEGIN/END markers) to
+screen and serial.
 
 `disks` lists discovered disks and marks the selected save disk; `disk <n>`
 selects one without formatting it. Ambiguous choices require this explicit
@@ -108,7 +130,11 @@ For native transport trials in QEMU, set `WISP_SAVE_TRANSPORT=nvme` or
 **Esc stops any running program.**
 `save`/`load` persist key/value pairs to the selected disk (after a one-time
 `format`, which names the disk and asks before erasing anything) -- each
-save is crash-atomic, and `keys`/`delete` list and remove them -- `uptime` reports
+save is crash-atomic, and `keys`/`delete` list and remove them. Save
+format v3 stores values in chained multi-slot records up to **64 KiB**
+(still readable/writable alongside the older single-slot layout), and
+`sys.*` settings (`sys.tz`, `sys.keymap`, `sys.autorun`, `sys.theme`)
+share the same store -- `uptime` reports
 elapsed time from the timer interrupt, `mem` shows heap and physical
 memory use, and `version` shows the kernel version and which hardware
 protections are live.
@@ -194,6 +220,10 @@ src/                  the kernel (no_std, no_main)
   storage.rs / storage_policy.rs shared sector interface and disk selection
   save_format.rs             the hand-designed key/value store on disk
   gfx.rs / font.rs            direct-framebuffer console, 8x16 bitmap font
+  log.rs / debugcon.rs         32 KiB diagnostic log ring on 16550 COM1 (dmesg)
+  rtc.rs                        wall-clock time: UEFI GetTime snapshot + CMOS fallback
+  power.rs                      reboot / poweroff / halt via UEFI Runtime Services
+  keymap.rs                     PS/2 + USB HID keyboard layout tables
   fs.rs                        FAT32 reads via UEFI protocols (pre-exit)
   installer.rs                 firmware boot menu, target selection and verification
   disk_layout.rs               streaming GPT/FAT32 writer and save-partition discovery
@@ -325,7 +355,7 @@ The regression matrix and limitations are recorded in [release notes](docs/RELEA
 and [TODO.md](TODO.md). VM evidence is kept in separate run directories.
 
 `scripts/make_release.sh --iso` produces source archives, a minimal
-`wisp-os-v1.2.0-runtime.zip`, the standalone EFI executable, and a live installer
+`wisp-os-v1.5.0-runtime.zip`, the standalone EFI executable, and a live installer
 ISO. The runtime archive contains the boot image, bundled apps, user documentation
 and USB installers; it excludes source, tests and build tools. All release assets
 have SHA-256 checksums, and `BUILD_INFO.json` records compiler, target, source
