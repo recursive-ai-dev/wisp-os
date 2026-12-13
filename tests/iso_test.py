@@ -166,6 +166,13 @@ class RunnerTests(unittest.TestCase):
             self.environment.pop(variable, None)
         self.environment["PATH"] = str(self.scratch) + os.pathsep + self.environment["PATH"]
         self.environment["WISP_TEST_ARGS"] = str(self.scratch / "args.json")
+        # run.sh's OVMF pre-flight only checks that the file exists before
+        # exec'ing the (stubbed) qemu below, so a stand-in file satisfies
+        # it on hosts that have no OVMF installed at all -- these tests
+        # inspect argv, they never boot anything.
+        firmware = self.scratch / "firmware.fd"
+        firmware.write_bytes(b"stand-in OVMF image; never read (qemu is stubbed)")
+        self.environment["UEFI_OVMF_CODE"] = str(firmware)
         qemu = self.scratch / "qemu-system-x86_64"
         qemu.write_text("#!/usr/bin/env python3\nimport json, os, pathlib, sys\n"
                         "pathlib.Path(os.environ['WISP_TEST_ARGS']).write_text(json.dumps(sys.argv[1:]))\n")

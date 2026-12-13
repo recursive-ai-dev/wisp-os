@@ -166,7 +166,7 @@ useful computer need?", and a place where every layer is small enough to read.
 
 | Item | Value |
 |---|---|
-| Kernel version | 1.5.0 (`Cargo.toml`; banner and `version` read it at compile time) |
+| Kernel version | 1.5.2 (`Cargo.toml`; banner and `version` read it at compile time) |
 | Save format | version 3 chained records up to 64 KiB (versions 1 and 2 records still mount; version 1 upgrades on first save) |
 | Binary | `BOOTX64.EFI`, about 512 KB, unsigned |
 | Toolchain | Rust nightly, `x86_64-unknown-uefi`, `uefi` crate pinned `=0.30.0` |

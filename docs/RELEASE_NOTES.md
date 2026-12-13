@@ -1,7 +1,36 @@
-# WISP OS v1.5.1
+# WISP OS v1.5.2
 
-Horizons 1–3 plus the v1.5.1 polishing pass, targeting x86_64 UEFI. (The
-v1.2.0 release-engineering notes follow below.)
+Horizons 1–3 plus the v1.5.1 and v1.5.2 polishing passes, targeting x86_64
+UEFI. (The v1.2.0 release-engineering notes follow below.)
+
+## Changes in v1.5.2 (over v1.5.1)
+
+A second whole-tree polishing pass: every logic chain traced top to bottom
+(language core, shell/persistence, boot, packaging), the runnable test
+suites re-run, and a dependency/version audit. No new features, no format
+changes. Highlights (full account in `CHANGES.md`):
+
+- The shell's `save` usage error printed a literal `\n` instead of ending
+  its line (a double-escaped newline in `cmd_save`); fixed.
+- `input()` no longer clones its prompt string, and `fmt()` appends string
+  arguments straight from the caller's buffer instead of copying each one
+  twice -- fewer allocations on the hot string paths.
+- `import()` now folds case before stripping a `.wisp` suffix, so
+  `import("MATH.Wisp")` resolves like `import("math")` (previously only
+  exact-lowercase and all-uppercase suffixes were recognised).
+- `disks` renders a placeholder instead of panicking if an unidentified
+  disk ever reaches the listing (defensive parity with `format`).
+- `run.sh` gained `UEFI_OVMF_CODE=<path>` to select the firmware image
+  explicitly; `tests/iso_test.py`'s argv-inspection tests now run on hosts
+  without OVMF installed (they stub QEMU and only needed a stand-in file
+  for the pre-flight check).
+- Documentation drift fixed: `USB_INSTALL.md` and the manual's
+  version-at-a-glance row still named 1.5.0/1.5.1 artifacts; all release
+  references now track `Cargo.toml` (1.5.2).
+- The RustSec advisory database was checked against all 16 registry
+  crates in `Cargo.lock`: no advisories match. The Python test/tooling
+  surface is standard-library only (NumPy is needed solely by
+  `tools/train_tiny_nn.py`, as documented).
 
 ## Changes in v1.5.1 (over v1.5.0)
 
@@ -66,10 +95,19 @@ QEMU acceptance run (all 47 framebuffer checks), and the release packaging
 fault, AHCI, IDE, NVMe, USB, installer) are unchanged by these features and
 remain the regression baseline; see the v1.2.0 notes below for their evidence.
 
+The v1.5.2 pass ran in a sandbox without a Rust toolchain, QEMU or xorriso:
+it re-ran the Python host-tooling suites (26 tests, 2 skipped without
+xorriso), linted the Python tools with `ruff`, parsed every Rust source
+with a tree-sitter grammar, `bash -n`-checked every shell script, and
+checked `Cargo.lock`'s 16 registry crates against the RustSec advisory
+database (no matches). The cargo build, the 350-test host suite and the
+QEMU suites must be re-run on a toolchain host before v1.5.2 artifacts are
+cut -- they are the release gate, not this pass.
+
 ## Distribution
 
 Assets follow the same naming as v1.2.0 with the new version
-(`wisp-os-v1.5.1-*`), produced by `scripts/make_release.sh [--iso]` with
+(`wisp-os-v1.5.2-*`), produced by `scripts/make_release.sh [--iso]` with
 SHA-256 manifests and `BUILD_INFO.json` provenance.
 
 ---

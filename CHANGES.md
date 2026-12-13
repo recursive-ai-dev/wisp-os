@@ -7,6 +7,78 @@ from rationale that had been scattered across source comments (each of
 which points back here). Where a comment elsewhere in the repo says "see
 CHANGES.md," this is the file it means.
 
+## v1.5.2 polish pass
+
+A second whole-tree polishing pass over v1.5.1, taken in four sweeps: trace
+every logic chain top to bottom and test what can be tested directly; audit
+packages, packaging and release versions; re-verify the changes at function
+and system scope against the most important scripts; then reconcile the
+documentation. Version 1.5.1 -> 1.5.2 across `Cargo.toml`, `Cargo.lock`,
+`README.md`, `USB_INSTALL.md`, `docs/RELEASE_NOTES.md` and the manual's
+version-at-a-glance row.
+
+Logic-chain review (language core `src/wisp/`, shell `src/shell.rs`, boot
+`src/main.rs` -> drivers, packaging `scripts/`): the chains were read end
+to end -- lexer -> parser -> AST -> interpreter -> builtins, shell dispatch
+-> `projects`/`save_format`, and the boot sequence through the stack
+switch. Two user-visible defects and several inefficiencies surfaced:
+
+- The shell's `save` usage error (no key/value on the line) printed a
+  literal `\n` instead of ending its line: `cmd_save`'s first branch had a
+  double-escaped newline (`'\\n'` in source) where every sibling branch
+  has `\n`. Fixed.
+- `input()` cloned its prompt string (up to `MAX_STR_LEN` bytes) even
+  though the host only borrows it for the call; it now passes a borrow --
+  the v1.5.1 log claimed this fix, and the clone was still there.
+- `fmt()` cloned every string argument into a temporary before appending
+  it to the output, copying up to `MAX_STR_LEN` bytes twice per slot;
+  string arguments now append straight from the caller's buffer (strings
+  are immutable, so sharing is safe), with non-string arguments rendered
+  exactly once as before.
+- `import()` folded case only *after* stripping the module suffix, and
+  only recognised the exact `.wisp`/`.WISP` spellings -- `import("MATH.Wisp")`
+  failed the charset check on its dot. Case is now folded first, so every
+  spelling of the suffix resolves to the same module.
+- `disks` called `.unwrap()` on `Disk::info()` while its sibling
+  `format` command already handles `None` with a placeholder; the listing
+  now uses the same `?` fallback instead of panicking if that invariant
+  is ever relaxed.
+- `tests/usb_storage_test.py` had an unused `sys` import (ruff F401);
+  removed.
+
+Packaging, release and audit sweep:
+
+- Version references were drifted: `USB_INSTALL.md` still named
+  `wisp-os-v1.5.0-*` artifacts and the manual's version table still said
+  1.5.0 after the v1.5.1 bump (the v1.5.1 pass updated `Cargo.toml`,
+  `README.md` and `docs/RELEASE_NOTES.md` only). All release-facing
+  references now track `Cargo.toml`, the single source of truth the banner
+  and `version` command read via `CARGO_PKG_VERSION`.
+- `run.sh` gained `UEFI_OVMF_CODE=<path>`: an explicit firmware override
+  for hosts that keep OVMF off the two hard-coded distro paths (and for
+  tests, which supply a stand-in file -- nothing before `exec qemu` reads
+  the firmware). The "no OVMF firmware found" error now mentions it.
+- `tests/iso_test.py`'s `RunnerTests` stub QEMU but still paid `run.sh`'s
+  OVMF pre-flight, so they errored on hosts with no OVMF installed;
+  they now pass a stand-in firmware file through the new override and run
+  everywhere (same pattern as `release_test.py`'s xorriso skip).
+- The RustSec advisory database (cloned this pass) was checked against
+  every registry crate in `Cargo.lock` -- `uefi 0.30.0` and its 15
+  transitive dependencies: no advisory matches any of them, so the hard
+  pin stands unchanged. The Python test/tooling surface imports only the
+  standard library plus in-repo modules; NumPy appears solely in
+  `tools/train_tiny_nn.py`, whose docstring already states the
+  requirement.
+
+Verification for this pass: the Python host-tooling suites pass 26/26 (2
+skipped for absent xorriso), ruff is clean over `tests/` and `tools/`,
+every Rust source parses against a tree-sitter grammar, and every shell
+script passes `bash -n`. This sandbox has no Rust toolchain, QEMU or
+xorriso (their download hosts are unreachable from it), so the cargo
+build, the 350-test host suite and the QEMU suites were not re-run here:
+they remain the release gate and must pass on a toolchain host before
+v1.5.2 artifacts are cut. No physical hardware was touched.
+
 ## v1.5.1 polishing pass
 
 A full-repo review pass (language core, persistence chain, shell/UI chain,

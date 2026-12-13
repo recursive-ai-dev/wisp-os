@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
 from acceptance_test import Monitor

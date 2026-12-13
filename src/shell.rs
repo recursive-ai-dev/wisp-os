@@ -537,7 +537,7 @@ impl Shell {
         // reachable with an explicit trailing space, never by omission.
         let Some((key, value_text)) = rest.split_once(' ') else {
             console.set_fg(gfx::ERROR);
-            console.write_str("save: expected 'save <key> <value>'\\n");
+            console.write_str("save: expected 'save <key> <value>'\n");
             console.set_fg(gfx::FOREGROUND);
             return;
         };
@@ -731,7 +731,12 @@ impl Shell {
         disks.sort_by_key(|(index, _)| *index);
         if disks.is_empty() { console.write_str("No supported AHCI, NVMe or USB disks found.\n"); }
         for (index, disk) in disks {
-            let info = disk.hba().info().unwrap();
+            // `Disk::info` is `Some` for every disk the discovery path
+            // constructs (each `from_*` constructor rejects an
+            // unidentified device), but this is the user-facing listing:
+            // a placeholder reads better than a panic if that invariant
+            // is ever relaxed, and matches `cmd_format`'s own fallback.
+            let model = disk.hba().info().map_or("?", |info| info.model());
             let state = if disk.hba().is_failed() { "offline" }
                 else if disk.hba().native_sector_size() != 512 { "4Kn read-only; saves need an aligned future format" }
                 else if disk.is_mounted() { "WISP saves mounted" }
@@ -739,7 +744,7 @@ impl Shell {
                 else { "foreign/unsupported partitions; format refused" };
             let _ = writeln!(console, "{} {index}: {} '{}' {} MiB -- {state}",
                 if Some(index) == self.save_disk_index { "*" } else { " " },
-                disk.hba().location(), info.model(), disk.total_sectors() / 2048);
+                disk.hba().location(), model, disk.total_sectors() / 2048);
         }
         console.write_str("Use 'disk <n>' to select a save disk; selection never formats it.\n");
     }

@@ -10,6 +10,8 @@
 # how the automated acceptance test drives it). To get a real graphical
 # window when running on a machine that has a display, set:
 #   UEFI_SHELL_DISPLAY=gui ./run.sh
+# Firmware lives at the usual distro paths; override it explicitly with:
+#   UEFI_OVMF_CODE=/path/to/OVMF.fd ./run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -45,13 +47,24 @@ fi
 # separate monolithic image that's what actually works with `-bios`. Prefer
 # the exact spec'd path and fall back to the real one so this still runs
 # unmodified wherever OVMF_CODE.fd exists. See CHANGES.md for details.
-OVMF_CODE=/usr/share/OVMF/OVMF_CODE.fd
-if [[ ! -f "$OVMF_CODE" ]]; then
-    OVMF_CODE=/usr/share/ovmf/OVMF.fd
-fi
-if [[ ! -f "$OVMF_CODE" ]]; then
-    echo "error: no OVMF firmware found (checked OVMF_CODE.fd in /usr/share/OVMF and OVMF.fd in /usr/share/ovmf)" >&2
-    exit 1
+# `UEFI_OVMF_CODE=/path/to/firmware.fd` overrides both, for machines that
+# keep OVMF somewhere else (or tests that supply a stand-in file: nothing
+# before `exec qemu` reads the firmware itself).
+if [[ -n "${UEFI_OVMF_CODE:-}" ]]; then
+    if [[ ! -f "$UEFI_OVMF_CODE" ]]; then
+        echo "error: UEFI_OVMF_CODE set but no such file: $UEFI_OVMF_CODE" >&2
+        exit 1
+    fi
+    OVMF_CODE="$UEFI_OVMF_CODE"
+else
+    OVMF_CODE=/usr/share/OVMF/OVMF_CODE.fd
+    if [[ ! -f "$OVMF_CODE" ]]; then
+        OVMF_CODE=/usr/share/ovmf/OVMF.fd
+    fi
+    if [[ ! -f "$OVMF_CODE" ]]; then
+        echo "error: no OVMF firmware found (checked OVMF_CODE.fd in /usr/share/OVMF and OVMF.fd in /usr/share/ovmf; or set UEFI_OVMF_CODE)" >&2
+        exit 1
+    fi
 fi
 
 display_args=(-display none)

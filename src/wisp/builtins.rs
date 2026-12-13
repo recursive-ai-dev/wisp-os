@@ -319,9 +319,13 @@ fn builtin_input(host: &mut dyn Host, args: Vec<Value>, line: u32) -> Result<Val
             format!("input() expects 0 or 1 argument(s), got {}", args.len()),
         ));
     }
+    // Borrowed from the argument rather than cloned: `host.input` only
+    // needs the prompt for the duration of the call, and the caller's
+    // `args` outlive it -- no need to copy up to MAX_STR_LEN bytes for a
+    // string that is only echoed back to the screen.
     let prompt = match args.first() {
-        None => String::new(),
-        Some(Value::Str(s)) => (**s).clone(),
+        None => "",
+        Some(Value::Str(s)) => s.as_str(),
         Some(other) => {
             return Err(WispError::new(
                 line,
@@ -329,7 +333,7 @@ fn builtin_input(host: &mut dyn Host, args: Vec<Value>, line: u32) -> Result<Val
             ))
         }
     };
-    let text = host.input(&prompt);
+    let text = host.input(prompt);
     // Esc ends `input()` early (the host's line reader returns on it); the
     // partial line is discarded and the program stops right here, rather
     // than continuing with input the user never confirmed.
@@ -1532,14 +1536,22 @@ fn builtin_fmt(args: &[Value], line: u32) -> Result<Value, WispError> {
         let Some((before, after)) = rest.split_once("{}") else {
             break;
         };
-        let rendered = match val {
-            Value::Str(s) => (**s).clone(),
-            other => other.try_display_string().ok_or_else(|| {
-                WispError::new(
-                    line,
-                    format!("fmt(): formatted argument exceeds {MAX_DISPLAY_LEN} bytes"),
-                )
-            })?,
+        // A string argument is appended straight from the caller's buffer
+        // (strings are immutable, so sharing is safe) -- cloning it first
+        // would copy up to MAX_STR_LEN bytes twice for every string slot.
+        // Anything else is rendered into a fresh string exactly once.
+        let owned;
+        let rendered: &str = match val {
+            Value::Str(s) => s.as_str(),
+            other => {
+                owned = other.try_display_string().ok_or_else(|| {
+                    WispError::new(
+                        line,
+                        format!("fmt(): formatted argument exceeds {MAX_DISPLAY_LEN} bytes"),
+                    )
+                })?;
+                owned.as_str()
+            }
         };
         let added = before
             .len()
@@ -1551,7 +1563,7 @@ fn builtin_fmt(args: &[Value], line: u32) -> Result<Value, WispError> {
         out.try_reserve(added)
             .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
         out.push_str(before);
-        out.push_str(&rendered);
+        out.push_str(rendered);
         rest = after;
     }
     if out.len().saturating_add(rest.len()) > MAX_STR_LEN {
