@@ -1941,10 +1941,12 @@ fn undefined_variable(name: &str, line: u32) -> WispError {
 
 fn normalize_module_name(input: &str, line: u32) -> Result<String, WispError> {
     let trimmed = input.trim();
-    let stem = trimmed
-        .strip_suffix(".wisp")
-        .or_else(|| trimmed.strip_suffix(".WISP"))
-        .unwrap_or(trimmed);
+    // Fold case before stripping the suffix so `import("MATH.Wisp")`,
+    // `import("math.WISP")` and `import("math")` all name the same
+    // module; the suffix check itself is then a single, case-sensitive
+    // match against the folded text.
+    let folded = trimmed.to_ascii_lowercase();
+    let stem = folded.strip_suffix(".wisp").unwrap_or(&folded);
     if stem.is_empty() || stem.len() > 32 {
         return Err(WispError::new(
             line,
@@ -1960,7 +1962,7 @@ fn normalize_module_name(input: &str, line: u32) -> Result<String, WispError> {
             format!("import(): invalid module name '{trimmed}'"),
         ));
     }
-    Ok(stem.to_ascii_lowercase())
+    Ok(stem.to_string())
 }
 
 fn embedded_stdlib_source(name: &str) -> Option<&'static str> {
