@@ -76,7 +76,11 @@ impl Editor {
                 return true;
             }
         }
-        if let Some(pos) = self.source.find(needle) {
+        // Wrap to the start of the buffer -- but not to the occurrence the
+        // cursor is already sitting on: with exactly one match, the wrap
+        // must report "not found" rather than claiming success without
+        // moving the cursor.
+        if let Some(pos) = self.source.find(needle).filter(|&pos| pos != self.cursor) {
             self.cursor = pos;
             self.preferred_column = None;
             return true;

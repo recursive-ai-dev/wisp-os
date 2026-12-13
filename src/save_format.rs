@@ -8,7 +8,7 @@
 //! Partition discovery validates the GPT before constructing a bounded view;
 //! the boot partition and unrelated partitions are never save-write targets.
 //!
-//! # On-disk layout (format version 2)
+//! # On-disk layout (format version 3)
 //!
 //! ```text
 //! Relative LBA 0:           superblock (this sector only)
@@ -20,7 +20,7 @@
 //!
 //! **Superblock** (512 bytes, relative LBA 0):
 //! - bytes 0..9:   magic, [`MAGIC`] (`"WISPSAVE1"`)
-//! - byte  9:      format version ([`FORMAT_VERSION`]; 1 is still read)
+//! - byte  9:      format version ([`FORMAT_VERSION`]; 1 and 2 are still read)
 //! - bytes 10..12: slot count, `u16` little-endian ([`SLOT_COUNT`])
 //! - bytes 12..16: slot size in bytes, `u32` little-endian ([`SLOT_SIZE`])
 //! - remaining bytes: reserved, zeroed
@@ -28,13 +28,20 @@
 //! **Slot** (4096 bytes = 8 sectors). Its whole header sits in the first
 //! sector, so a scan reads one sector per slot:
 //! - byte  0:        state: `0` free, `2` a committed copy (`1`: a legacy
-//!                   version-1 copy; see "Version 1" below)
+//!                   version-1 copy; see "Version 1" below; `3` a chain
+//!                   head, `4` chain data -- the v3 multi-slot form, up to
+//!                   [`MAX_CHAINED_VALUE_LEN`])
 //! - bytes 1..33:    key, zero-padded UTF-8, up to [`KEY_MAX_LEN`] bytes
 //! - bytes 33..37:   value length, `u32` little-endian
 //! - bytes 37..41:   checksum (FNV-1a/32) of bytes 0..37 and 41..49+length
 //!                   -- the whole header except this field, and the value
 //! - bytes 41..49:   generation, `u64` little-endian
 //! - bytes 49..4096: the serialized value (see below), zero-padded
+//!
+//! Chain heads carry a two-byte first-data-slot index after the generation
+//! field; chain-data slots carry only `head_generation`, `chunk_index` and
+//! `next_slot` in a 15-byte header (no checksum, by design -- see the
+//! recovery model in `docs/SAVE_FORMAT.md`).
 //!
 //! See `docs/SAVE_FORMAT.md` for the full spec this module implements.
 //!
@@ -235,12 +242,18 @@ impl<'a> Region<'a> {
         }
         let mut sector0 = [0u8; SECTOR];
         unsafe { hba.read_sector(0, &mut sector0)? };
-        // Existing raw stores take precedence, including unsupported versions.
-        if &sector0[..MAGIC.len()] == MAGIC {
+        let boot_signature = sector0[510..512] == [0x55, 0xaa];
+        // A store this driver provisions zeroes sector 0 before writing the
+        // magic (see `provision`), so a genuine raw store never carries an
+        // MBR boot signature. If the magic appears together with one, those
+        // magic bytes are boot code of a former raw store that was later
+        // repartitioned -- partitioning tools routinely preserve that
+        // region -- and honoring them here would mount `start = 0` and let
+        // the first save overwrite the GPT header and table at LBAs 1-33.
+        // Fall through to the partitioned-disk path instead.
+        if &sector0[..MAGIC.len()] == MAGIC && !boot_signature {
             return Ok(Some(Self { hba, start: 0 }));
         }
-        let mut sector1 = [0u8; SECTOR];
-        unsafe { hba.read_sector(1, &mut sector1)? };
         // The current GPT reader uses 512-byte LBAs. A native 4Kn GPT
         // puts its header at byte 4096, even if its protective MBR is
         // missing. Refuse that geometry before any format can touch it.
@@ -251,23 +264,54 @@ impl<'a> Region<'a> {
                 return Err("save_format: native 4Kn GPT partitions are not supported; disk left untouched");
             }
         }
-        if sector0[510..512] != [0x55, 0xaa] && &sector1[..8] != b"EFI PART" {
-            // An unpartitioned disk may be provisioned only after consent.
+        if boot_signature {
+            let mut sector1 = [0u8; SECTOR];
+            unsafe { hba.read_sector(1, &mut sector1)? };
+            let found = if &sector1[..8] == b"EFI PART" {
+                crate::disk_layout::find_save_region(total_sectors, |lba, out| unsafe {
+                    hba.read_sector(lba, out)
+                })?
+            } else {
+                // Boot signature without a GPT: an MBR-partitioned disk.
+                // This driver only provisions raw stores or GPT save
+                // partitions, so leave it alone.
+                None
+            };
+            return match found {
+                Some((start, len))
+                    if len >= REGION_SECTORS
+                        && start.checked_add(len).is_some_and(|end| end <= total_sectors) =>
+                {
+                    Ok(Some(Self { hba, start }))
+                }
+                Some(_) => Err("save_format: invalid or undersized WISP save partition"),
+                None => Ok(None),
+            };
+        }
+        if &sector0[..MAGIC.len()] == MAGIC {
+            // Raw magic with no boot signature and no partition structures:
+            // an existing raw store (including unsupported versions).
             return Ok(Some(Self { hba, start: 0 }));
         }
-        let found = crate::disk_layout::find_save_region(total_sectors, |lba, out| unsafe {
-            hba.read_sector(lba, out)
-        })?;
-        match found {
-            Some((start, len))
-                if len >= REGION_SECTORS
-                    && start.checked_add(len).is_some_and(|end| end <= total_sectors) =>
-            {
-                Ok(Some(Self { hba, start }))
-            }
-            Some(_) => Err("save_format: invalid or undersized WISP save partition"),
-            None => Ok(None),
+        let mut sector1 = [0u8; SECTOR];
+        unsafe { hba.read_sector(1, &mut sector1)? };
+        if &sector1[..8] == b"EFI PART" {
+            let found = crate::disk_layout::find_save_region(total_sectors, |lba, out| unsafe {
+                hba.read_sector(lba, out)
+            })?;
+            return match found {
+                Some((start, len))
+                    if len >= REGION_SECTORS
+                        && start.checked_add(len).is_some_and(|end| end <= total_sectors) =>
+                {
+                    Ok(Some(Self { hba, start }))
+                }
+                Some(_) => Err("save_format: invalid or undersized WISP save partition"),
+                None => Ok(None),
+            };
         }
+        // An unpartitioned disk may be provisioned only after consent.
+        Ok(Some(Self { hba, start: 0 }))
     }
 
     unsafe fn identified(hba: &'a Hba) -> Result<Self, &'static str> {
@@ -765,10 +809,22 @@ impl Scan {
 
     /// The copy readers use for `key`: highest generation, ties broken by
     /// the lowest slot index. `None` if the key has no copy at all.
+    ///
+    /// A header whose generation field is `u64::MAX` is never selected.
+    /// The field is not covered by a copy's own write ordering, so a
+    /// corruption that lands there would otherwise win forever: readers
+    /// would reject the corrupt payload, and no new copy could ever be
+    /// written with a higher generation, permanently bricking the key.
+    /// Treating that one value as "corrupt, never a winner" lets an older
+    /// intact copy win (or the key read as absent), and makes the
+    /// documented repair-by-overwrite always possible.
     fn winner(&self, key: &[u8; KEY_MAX_LEN]) -> Option<(u16, Header)> {
         let mut best: Option<(u16, Header)> = None;
         for (index, slot) in self.slots.iter().enumerate() {
             if let Slot::Copy(h) = slot {
+                if h.generation == u64::MAX {
+                    continue;
+                }
                 if h.key == *key && best.is_none_or(|(_, b)| h.generation > b.generation) {
                     best = Some((index as u16, *h));
                 }
@@ -870,6 +926,27 @@ unsafe fn reclaim_stale(
         return Ok(());
     }
     let mut verified = [None; SLOT_COUNT as usize];
+    // Slots referenced by any key's winner chain must never be freed by
+    // stale-copy reclamation. Chain-data headers carry no checksum, so a
+    // corrupted link inside a stale copy's chain could otherwise point
+    // into a winner's chain and authorize freeing live data -- a forged
+    // header must never delete the only intact copy, the same rule that
+    // governs the winner validation below, extended to the chain links.
+    // The walk trusts the already-scanned headers, exactly like the
+    // orphan marking further down; a winner whose own links are corrupt
+    // fails its payload checksum when read and is repaired by an
+    // explicit overwrite of the key.
+    let mut winner_chain = [false; SLOT_COUNT as usize];
+    for index in 0..scan.slots.len() {
+        let Slot::Copy(h) = scan.slots[index] else {
+            continue;
+        };
+        if scan.winner(&h.key).is_some_and(|(w, _)| w as usize == index) {
+            for s in scan.chain_slots_for(&h) {
+                winner_chain[s as usize] = true;
+            }
+        }
+    }
     let mut reclaim = Vec::new();
     for &slot_index in &stale {
         let Slot::Copy(header) = scan.slots[slot_index as usize] else {
@@ -892,13 +969,22 @@ unsafe fn reclaim_stale(
         if safe {
             reclaim.push(slot_index);
             for data_slot in scan.chain_slots_for(&header) {
-                if !reclaim.contains(&data_slot) {
+                if !reclaim.contains(&data_slot) && !winner_chain[data_slot as usize] {
                     reclaim.push(data_slot);
                 }
             }
         }
     }
 
+    // Mark the chain-data slots every head links to, so orphan reclamation
+    // below frees only slots no head references at all. This needs only the
+    // scanned headers: full validation of each winner's payload is not
+    // required to decide that its slots are in use, and re-reading entire
+    // chains here would cost up to ~136 sector reads per 64 KiB winner on
+    // every store operation. A corrupt winner's chain data is protected as
+    // long as its links are readable; if they are not, the key is repaired
+    // by an explicit overwrite (and its orphaned data slots are then
+    // reclaimed like any other).
     let mut reclaim_data = Vec::new();
     if has_chain_data {
         let mut active_chain_slots = [false; SLOT_COUNT as usize];
@@ -918,19 +1004,6 @@ unsafe fn reclaim_stale(
                 }
                 continue;
             }
-            let safe = match verified[index] {
-                Some(safe) => safe,
-                None => {
-                    let safe = match unsafe { read_copy(hba, index as u16, &h) } {
-                        Ok(_) => true,
-                        Err(CORRUPT_CHECKSUM | CORRUPT_LENGTH) if replacing == Some(&h.key) => false,
-                        Err(error) => return Err(error),
-                    };
-                    verified[index] = Some(safe);
-                    safe
-                }
-            };
-            let _ = safe;
             for s in scan.chain_slots_for(&h) {
                 active_chain_slots[s as usize] = true;
             }
@@ -1240,6 +1313,20 @@ unsafe fn save_in(hba: &Region<'_>, key: &str, value: &Value) -> Result<(), &'st
         return unsafe { delete_in(hba, key) }.map(|_| ());
     }
     let encoded = encode(value)?;
+    unsafe { save_encoded_in(hba, key, &encoded) }
+}
+
+/// The write path shared by [`save_in`] and the small-value branch of
+/// [`save_chained_in`], which has already serialized the value and must not
+/// pay for a second identical encode.
+///
+/// # Safety
+/// Same contract as [`save_in`].
+unsafe fn save_encoded_in(
+    hba: &Region<'_>,
+    key: &str,
+    encoded: &[u8],
+) -> Result<(), &'static str> {
     let field = key_field(key);
 
     // Freeing stale copies is valid in either version (a free slot is the
@@ -1268,7 +1355,7 @@ unsafe fn save_in(hba: &Region<'_>, key: &str, value: &Value) -> Result<(), &'st
 
     unsafe {
         ensure_current_version(hba)?;
-        write_copy(hba, target, key, &encoded, generation)?;
+        write_copy(hba, target, key, encoded, generation)?;
     }
 
     // Committed. Freeing the old copy is housekeeping: if it fails, or
@@ -1321,7 +1408,9 @@ unsafe fn save_chained_in(
     }
     let encoded = encode_chained(value)?;
     if encoded.len() <= VALUE_MAX_LEN {
-        return unsafe { save_in(hba, key, value) };
+        // Single-slot path: reuse the encoding just computed instead of
+        // having `save_in` serialize the same value a second time.
+        return unsafe { save_encoded_in(hba, key, &encoded) };
     }
     let field = key_field(key);
     let mut scan = unsafe { Scan::read(hba)? };
@@ -1388,8 +1477,14 @@ unsafe fn save_chained_in(
 /// Same contract as [`save`].
 unsafe fn delete_in(hba: &Region<'_>, key: &str) -> Result<bool, &'static str> {
     validate_key(key)?;
+    let field = key_field(key);
     let mut scan = unsafe { Scan::read(hba)? };
-    unsafe { reclaim_stale(hba, &mut scan, None)? };
+    // Pass `replacing = Some(field)`: deleting the key means its copies are
+    // going away regardless, so a corrupt winner must not abort the
+    // reclamation of its stale siblings (without this, a key whose winner
+    // is corrupt -- e.g. after a crash mid-save plus a later bit flip --
+    // could not be deleted at all, only overwritten first).
+    unsafe { reclaim_stale(hba, &mut scan, Some(&field))? };
     match scan.winner(&key_field(key)) {
         None => Ok(false),
         Some((slot_index, header)) => {

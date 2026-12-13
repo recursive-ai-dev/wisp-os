@@ -1,4 +1,4 @@
-# WISP OS v1.5.0
+# WISP OS v1.5.1
 
 A freestanding x86_64 kernel that boots directly on UEFI firmware (or in
 QEMU/OVMF) and *becomes* the machine's whole environment: no underlying
@@ -24,7 +24,7 @@ was designed around: see `USB_INSTALL.md`'s "No networking, by design".
 
 ## Quick start
 
-A release archive (`wisp-os-v1.5.0.tar.gz` / `.zip`) already contains a
+A release archive (`wisp-os-v1.5.1.tar.gz` / `.zip`) already contains a
 prebuilt `esp/EFI/BOOT/BOOTX64.EFI`: to boot real hardware without
 installing Rust at all, copy the `esp/` directory onto a FAT32 USB stick
 (or use the installer scripts -- see `USB_INSTALL.md`). Verify the files
@@ -44,7 +44,7 @@ To build the live installer ISO (Python 3 and `xorriso` required):
 
 ```bash
 ./scripts/make_iso.sh
-UEFI_SHELL_DISPLAY=gui WISP_ISO=dist/wisp-os-v1.5.0-live.iso ./run.sh
+UEFI_SHELL_DISPLAY=gui WISP_ISO=dist/wisp-os-v1.5.1-live.iso ./run.sh
 ```
 
 This creates a separate 128 MiB `install.img` destination for the VM. At
@@ -355,7 +355,7 @@ The regression matrix and limitations are recorded in [release notes](docs/RELEA
 and [TODO.md](TODO.md). VM evidence is kept in separate run directories.
 
 `scripts/make_release.sh --iso` produces source archives, a minimal
-`wisp-os-v1.5.0-runtime.zip`, the standalone EFI executable, and a live installer
+`wisp-os-v1.5.1-runtime.zip`, the standalone EFI executable, and a live installer
 ISO. The runtime archive contains the boot image, bundled apps, user documentation
 and USB installers; it excludes source, tests and build tools. All release assets
 have SHA-256 checksums, and `BUILD_INFO.json` records compiler, target, source

@@ -159,9 +159,13 @@ pub fn read_line_with_completer(
     loop {
         let key = next_key();
         if key == KEY_PAGE_UP {
-            if !screen.is_scrolled_back() {
-                ed.hide_cursor(screen);
-            }
+            // The scrollback redraw repaints the whole tracked grid from
+            // the cell history, which already erases the live cursor's
+            // underline when the view moves. Hiding the cursor here would
+            // only have an effect when page_up is a no-op (no history, or
+            // already at the oldest row) -- exactly the case where it must
+            // not hide anything, or the cursor would vanish from a screen
+            // that did not change.
             screen.page_up();
             continue;
         }
@@ -202,6 +206,19 @@ pub fn read_line_with_completer(
                     let (before, after) = current.split_at(ed.cursor);
                     if let Some(expanded) = complete(before) {
                         if expanded != before && expanded.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+                            // The completion replaced the whole prefix, which
+                            // ends inside the token the cursor sits in. Drop
+                            // the rest of that token from `after` so mid-word
+                            // completion rewrites the fragment instead of
+                            // duplicating its remainder (`ru|n` -> `run|`,
+                            // not `run|n`). At a token boundary (`after` empty
+                            // or starting with a space) nothing is dropped.
+                            let after = if after.as_bytes().first().is_some_and(|&b| b != b' ') {
+                                let skip = after.bytes().position(|b| b == b' ').unwrap_or(after.len());
+                                &after[skip..]
+                            } else {
+                                after
+                            };
                             let mut combined = expanded.into_bytes();
                             let new_cursor = combined.len().min(MAX_LINE);
                             combined.extend_from_slice(after.as_bytes());
@@ -253,17 +270,19 @@ pub fn complete_shell_prefix(
         }
         let head = &prefix[..leading_ws + cmd.len() + 1 + rest_ws];
         match cmd {
-            "help" => complete_from_slice(head, arg, commands, false),
-            "keymap" => complete_from_slice(head, arg, keymaps, false),
+            "help" => complete_from_slice(head, arg, commands, false, false),
+            "keymap" => complete_from_slice(head, arg, keymaps, false, false),
             "run" | "cat" | "ide" | "edit" | "rm" | "cp" | "mv" | "export" => {
                 let prog_refs: Vec<&str> = programs.iter().map(String::as_str).collect();
-                complete_from_slice(head, arg, &prog_refs, false)
+                // Program names resolve case-insensitively (projects::
+                // normalize_name), so completion must match the same way.
+                complete_from_slice(head, arg, &prog_refs, false, true)
             }
             _ => None,
         }
     } else {
         let head = &prefix[..leading_ws];
-        complete_from_slice(head, trimmed, commands, true)
+        complete_from_slice(head, trimmed, commands, true, false)
     }
 }
 
@@ -272,11 +291,20 @@ fn complete_from_slice(
     fragment: &str,
     candidates: &[&str],
     trailing_space_on_unique: bool,
+    // Match case-insensitively (ASCII). The returned completion is always
+    // the candidate's own spelling, which is what the command will resolve.
+    fold_case: bool,
 ) -> Option<String> {
     let matches: Vec<&str> = candidates
         .iter()
         .copied()
-        .filter(|c| c.starts_with(fragment))
+        .filter(|c| {
+            if fold_case {
+                c.to_ascii_lowercase().starts_with(&fragment.to_ascii_lowercase())
+            } else {
+                c.starts_with(fragment)
+            }
+        })
         .collect();
     if matches.is_empty() {
         return None;

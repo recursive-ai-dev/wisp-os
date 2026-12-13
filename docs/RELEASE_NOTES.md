@@ -1,9 +1,27 @@
-# WISP OS v1.5.0
+# WISP OS v1.5.1
 
-Horizons 1–3, targeting x86_64 UEFI. (The v1.2.0 release-engineering notes
-follow below.)
+Horizons 1–3 plus the v1.5.1 polishing pass, targeting x86_64 UEFI. (The
+v1.2.0 release-engineering notes follow below.)
 
-## Changes
+## Changes in v1.5.1 (over v1.5.0)
+
+A hardening and polish pass over the whole tree; no new features, no format
+changes. Highlights (full account in `CHANGES.md`): `rand()` no longer
+overflows on ranges wider than 2^63; `pcall` catchability is a raise-site
+property, so a user `error()` with a sentinel-looking message is catchable;
+stale-copy reclamation never frees slots linked from a winner's chain and no
+longer re-validates every chained winner on every operation; a corrupt
+winner can no longer block deleting its key, and a generation-field
+corruption can no longer permanently brick one; partition detection takes
+precedence over stale raw-store magic; Tab completion no longer duplicates
+mid-word text and matches program names case-insensitively; the shell no
+longer sweeps the save store before every prompt; the PS/2 Pause sequence no
+longer injects stray keystrokes; scrollback tracking can no longer
+desynchronize from the screen on very large framebuffer modes. Documentation
+(`WISP_LANGUAGE.md`, `SAVE_FORMAT.md`, `MANUAL.md`, module docs) was
+reconciled with the code.
+
+## Changes (v1.5.0)
 
 - **Horizon 1 — voice & door.** 16550 COM1 serial console with a 32 KiB
   diagnostic log ring (`dmesg`); UEFI Runtime Services preserved across
@@ -40,15 +58,18 @@ code path exists in the tree. See the resolution record in `TODO.md`.
 
 ## Verification
 
-`./build.sh` (release, `x86_64-unknown-uefi`, `--locked`) passes and the host
-suite passes 346 tests with 0 failures. The v1.2.0 QEMU suites (acceptance,
+`./build.sh` (release, `x86_64-unknown-uefi`, `--locked`) passes with zero
+warnings and the host suite passes 350 tests with 0 failures. The v1.5.1
+polishing pass additionally re-ran the Python test suites (26 tests), the
+QEMU acceptance run (all 47 framebuffer checks), and the release packaging
+(`make_release.sh --iso`, checksums verified). The v1.2.0 QEMU suites (acceptance,
 fault, AHCI, IDE, NVMe, USB, installer) are unchanged by these features and
 remain the regression baseline; see the v1.2.0 notes below for their evidence.
 
 ## Distribution
 
 Assets follow the same naming as v1.2.0 with the new version
-(`wisp-os-v1.5.0-*`), produced by `scripts/make_release.sh [--iso]` with
+(`wisp-os-v1.5.1-*`), produced by `scripts/make_release.sh [--iso]` with
 SHA-256 manifests and `BUILD_INFO.json` provenance.
 
 ---

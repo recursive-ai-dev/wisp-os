@@ -7,6 +7,128 @@ from rationale that had been scattered across source comments (each of
 which points back here). Where a comment elsewhere in the repo says "see
 CHANGES.md," this is the file it means.
 
+## v1.5.1 polishing pass
+
+A full-repo review pass (language core, persistence chain, shell/UI chain,
+packaging) over v1.5.0. All changes verified by the host test suites, the
+Python test suites and the QEMU acceptance run.
+
+Language core (`src/wisp/`):
+
+- `rand(lo, hi)` computed its draw as `lo + (offset as i64)`; with a range
+  spanning more than 2^63 the offset no longer fits in an `i64`, so the
+  cast wrapped and the add could panic under overflow checks (the host
+  test profile runs with them on) -- and silently relied on two's
+  -complement wrap in the shipped kernel. The draw is now computed fully
+  in `i128` and the result converted with `try_from` (falling back to an
+  in-bounds bound), so any range within `int` yields a value in
+  `[lo, hi]`.
+- `pcall` decided catchability by comparing the error *message* against
+  the sentinel stop strings, so a user `error("stopped (Esc pressed)")`
+  escaped `pcall` and killed the program, contradicting the documented
+  contract. `WispError` now carries an `uncatchable` flag set only at the
+  interpreter's own Esc/OOM raise sites (a new `WispError::uncatchable`
+  constructor); `is_uncatchable()` tests the flag.
+- `pcall` cleared the error diagnostics *before* re-raising an
+  uncatchable error, losing the call-stack context for an Esc inside a
+  `pcall`; the clear now happens only on the catch path.
+- The unknown-escape-sequence diagnostic's caret was off by one (under
+  the backslash instead of the offending character); columns are 1-based
+  everywhere else in the lexer.
+- A stray non-ASCII byte outside a string literal reported
+  `unexpected character 'Ã'` (a single UTF-8 byte cast to `char`); bytes
+  outside ASCII now report `unexpected byte 0xNN`.
+- Depth-limit parse errors ("nested too deeply") carried no column, so
+  no caret was drawn; they now attach the peeked token's column, as the
+  Errors section of `docs/WISP_LANGUAGE.md` promises.
+- `pad_left`/`pad_right` deep-cloned their input (up to 256 KiB) before
+  knowing any padding was needed; they now hold the caller's `Rc` and
+  hand the very same `Rc` back on the no-pad path.
+- `input()` cloned its prompt string needlessly; it now passes a borrow.
+- Regression tests added for the `rand` span overflow and for the
+  sentinel-message `error()` case (tests/host/tests/regressions.rs).
+
+Persistence chain (`src/save_format.rs`):
+
+- Stale-copy reclamation trusted unchecksummed chain-data headers when
+  deciding which slots to free: a corrupted `next_slot` inside a stale
+  copy's chain could, in combination with other corruption, point the
+  walk into a *winner's* chain and free live data. Winner chain slots
+  are now computed from the scanned headers up front and excluded from
+  reclamation.
+- Orphan marking no longer re-reads and checksums every chained winner
+  on every operation (up to ~136 sector reads plus a 64 KiB checksum per
+  winner); marking which slots are in use needs only the already-scanned
+  headers, and full validation still guards every copy actually being
+  freed.
+- A key whose winner was corrupt could not be deleted (reclamation
+  aborted on the corrupt winner's stale siblings). `delete` now counts
+  as an explicit replacement of its own key, matching the documented
+  recovery story.
+- A winner whose (checksum-spanning) generation field was corrupted to
+  `u64::MAX` bricked its key forever: readers rejected the payload and
+  no new copy could ever outrank it. Such a copy is now never selected
+  as a winner, so the key reads as absent and the documented
+  repair-by-overwrite always works.
+- Raw-store magic took precedence over partition detection: a former raw
+  store that was later repartitioned (partition tools preserve MBR boot
+  code, where the magic lives) mounted at LBA 0 and would have let the
+  first save overwrite the GPT metadata. Discovery now identifies a
+  partitioned disk by its boot signature/GPT first; genuine raw stores
+  are unaffected (provision zeroes sector 0, so they never carry a boot
+  signature) and still discover with a single sector read.
+- `save_chained` of a single-slot value serialized the value twice
+  (once for the chain-capacity check, once inside `save_in`); the shared
+  write path now takes the already-computed encoding.
+- Regression tests added for the generation-overflow and corrupt-winner
+  delete paths (tests/host/tests/regressions.rs).
+
+Shell and UI:
+
+- Tab completion re-appended the text after the cursor, duplicating the
+  rest of the word when the cursor sat mid-word (`ru|n` completed to
+  `run|n`); the completion now replaces the fragment the cursor sits in.
+- A PageUp that could not move the view (no history, or already at the
+  oldest row) hid the text cursor without redrawing anything, leaving a
+  cursorless prompt; the redundant pre-hide is gone (the scrollback
+  redraw repaints the whole grid, which already erases the underline).
+- Tab completion of program names was case-sensitive while `run`/`cat`/
+  `ide` resolve case-insensitively; program candidates now match
+  case-insensitively (commands stay case-sensitive, as documented).
+- The shell swept every save-slot header off the disk before *every*
+  prompt just to have Tab candidates ready; the list is now built only
+  when Tab is actually pressed, and deduplicated via `BTreeSet` instead
+  of linear scans.
+- The PS/2 Pause/Break sequence (0xE1-prefixed) decoded its inner 0x14
+  make bytes as stray `t` keystrokes; the sequence is now swallowed.
+- Studio's F4 search wrap-around could "find" the occurrence the cursor
+  was already on (reported found, moved nothing) when it was the only
+  match; it now reports not-found.
+- `save <key>` with no value silently stored an empty string; it now
+  prints the usage line (an explicit trailing space still stores empty).
+- `mv x x` reported "renamed prog.x -> prog.x" for a no-op; it now says
+  "prog.x unchanged".
+- On framebuffers whose character grid exceeds the scrollback tracking
+  caps (256x128 cells), the tracked region and the real screen
+  desynchronized (rows/columns outside the caps were never captured or
+  repainted). The text grid is now clamped to the caps at construction,
+  so grid, cursor and scrollback can never diverge; modes within the
+  caps are unchanged.
+- The `format` prompt printed "256 KiB" for the 513-sector (256.5 KiB)
+  region; it now shows the half-KiB, matching `docs/SAVE_FORMAT.md`.
+
+Documentation: `docs/WISP_LANGUAGE.md` gained the `date()` and sandboxed
+file builtins, the `rand`/`input`/`==`/`pcall` details above, and the
+parameter-shadowing rule; `docs/SAVE_FORMAT.md` now describes the
+multi-transport reality (AHCI/NVMe/USB, 4Kn read-only), the
+partition-before-magic discovery order, and the updated reclamation and
+generation rules; `src/save_format.rs`'s module doc describes the v3
+layout instead of v2; `src/shell.rs`'s doc points at `SHELL_COMMANDS`;
+`docs/MANUAL.md`'s command count and `ls` sample match the code, and the
+PS/2 keypad's decoded keys are documented. Packaging, the dependency set
+(`uefi =0.30.0`, pinned by design) and `Cargo.lock` were audited and are
+unchanged apart from this version bump.
+
 ## Boot Services-resident UEFI application
 
 Chose to never call `exit_boot_services()` and instead live entirely

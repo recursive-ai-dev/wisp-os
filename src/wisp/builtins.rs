@@ -334,7 +334,7 @@ fn builtin_input(host: &mut dyn Host, args: Vec<Value>, line: u32) -> Result<Val
     // partial line is discarded and the program stops right here, rather
     // than continuing with input the user never confirmed.
     if host.stop_requested() {
-        return Err(WispError::new(line, STOPPED_MESSAGE));
+        return Err(WispError::uncatchable(line, STOPPED_MESSAGE));
     }
     Ok(Value::Str(Rc::new(text)))
 }
@@ -365,7 +365,7 @@ fn builtin_push(args: &[Value], line: u32) -> Result<Value, WispError> {
             }
             items
                 .try_reserve(1)
-                .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+                .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
             items.push(args[1].clone());
             Ok(Value::Nil)
         }
@@ -508,13 +508,18 @@ fn builtin_rand(host: &mut dyn Host, args: &[Value], line: u32) -> Result<Value,
             format!("rand({lo}, {hi}): lower bound is greater than the upper bound"),
         ));
     }
-    // i128/u128 math sidesteps any overflow when the caller passes an
-    // extreme range (e.g. close to the full i64 span) -- correctness
-    // here matters more than the handful of extra cycles for a builtin
-    // that's typically called with tiny dice-roll-sized ranges.
+    // i128 math sidesteps any overflow when the caller passes an extreme
+    // range (e.g. the full i64 span, where `span` exceeds i64::MAX and the
+    // offset alone does not fit back into i64) -- correctness here matters
+    // more than the handful of extra cycles for a builtin that's typically
+    // called with tiny dice-roll-sized ranges.
     let span = (hi as i128 - lo as i128 + 1) as u128;
-    let offset = (host.rand_u64() as u128 % span) as i64;
-    Ok(Value::Int(lo + offset))
+    let result = lo as i128 + (host.rand_u64() as u128 % span) as i128;
+    // The draw lies in [lo, hi] by construction, so it always fits in i64;
+    // if that invariant were ever broken, fall back to an in-bounds bound
+    // rather than wrapping out of the requested range.
+    let result = i64::try_from(result).unwrap_or(hi);
+    Ok(Value::Int(result))
 }
 
 fn builtin_sleep_ms(host: &mut dyn Host, args: &[Value], line: u32) -> Result<Value, WispError> {
@@ -525,7 +530,7 @@ fn builtin_sleep_ms(host: &mut dyn Host, args: &[Value], line: u32) -> Result<Va
             // The host's sleep wakes early on Esc; report it here, at the
             // `sleep_ms()` call, rather than at whatever loop runs next.
             if host.stop_requested() {
-                return Err(WispError::new(line, STOPPED_MESSAGE));
+                return Err(WispError::uncatchable(line, STOPPED_MESSAGE));
             }
             Ok(Value::Nil)
         }
@@ -765,7 +770,7 @@ fn string_with_capacity(len: usize, fn_name: &str, line: u32) -> Result<String, 
     }
     let mut out = String::new();
     out.try_reserve_exact(len)
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     Ok(out)
 }
 
@@ -791,14 +796,14 @@ fn string_list<'a>(
             ));
         }
         if items.len() % MEMORY_CHECK_INTERVAL == 0 && host.memory_low() {
-            return Err(WispError::new(line, OUT_OF_MEMORY_MESSAGE));
+            return Err(WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE));
         }
         items
             .try_reserve(1)
-            .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+            .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
         let mut text = String::new();
         text.try_reserve_exact(piece.len())
-            .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+            .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
         text.push_str(piece);
         items.push(new_str(text));
     }
@@ -887,7 +892,7 @@ fn position(host: &mut dyn Host, haystack: &Value, needle: &Value, fn_name: &str
                 // go without honouring Esc, so check it between elements as
                 // a loop would between iterations.
                 if host.stop_requested() {
-                    return Err(WispError::new(line, STOPPED_MESSAGE));
+                    return Err(WispError::uncatchable(line, STOPPED_MESSAGE));
                 }
                 if value::try_equal(item, needle).map_err(|msg| WispError::new(line, msg))? {
                     return Ok(Some(i));
@@ -1034,7 +1039,7 @@ fn builtin_insert(args: &[Value], line: u32) -> Result<Value, WispError> {
     }
     items
         .try_reserve(1)
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     items.insert(at, args[2].clone());
     Ok(Value::Nil)
 }
@@ -1121,7 +1126,7 @@ fn builtin_range(objects: &mut ObjectRegistry, args: &[Value], line: u32) -> Res
     let mut items = Vec::new();
     items
         .try_reserve_exact(span as usize)
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     items.extend((0..span as i64).map(|k| Value::Int(start + k)));
     Ok(objects.new_list(items))
 }
@@ -1160,7 +1165,7 @@ fn builtin_keys_values(objects: &mut ObjectRegistry, args: &[Value], line: u32, 
     let mut items = Vec::new();
     items
         .try_reserve_exact(map.len())
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     if fn_name == "keys" {
         items.extend(map.keys().map(MapKey::to_value));
     } else {
@@ -1288,7 +1293,7 @@ fn builtin_beep(host: &mut dyn Host, args: &[Value], line: u32) -> Result<Value,
     }
     host.beep(hz as u32, ms as u64);
     if host.stop_requested() {
-        return Err(WispError::new(line, STOPPED_MESSAGE));
+        return Err(WispError::uncatchable(line, STOPPED_MESSAGE));
     }
     Ok(Value::Nil)
 }
@@ -1358,14 +1363,17 @@ fn builtin_pad(
             format!("{fn_name}() expects 2 or 3 arguments, got {}", args.len()),
         ));
     }
-    let text = match &args[0] {
-        Value::Str(s) => (**s).clone(),
-        other => other.try_display_string().ok_or_else(|| {
+    // Hold the caller's Rc when the argument is already a string: padding
+    // only reads it, and the no-pad path can hand the very same Rc back
+    // without copying up to MAX_STR_LEN bytes.
+    let text: Rc<String> = match &args[0] {
+        Value::Str(s) => Rc::clone(s),
+        other => Rc::new(other.try_display_string().ok_or_else(|| {
             WispError::new(
                 line,
                 format!("{fn_name}(): argument exceeds {MAX_DISPLAY_LEN} bytes"),
             )
-        })?,
+        })?),
     };
     let width = expect_int(&args[1], fn_name, "width", line)?;
     if width < 0 {
@@ -1405,7 +1413,7 @@ fn builtin_pad(
     let char_count = text.chars().count();
     let target_width = width as usize;
     if target_width <= char_count {
-        return Ok(Value::Str(Rc::new(text)));
+        return Ok(Value::Str(text));
     }
     let pad_count = target_width - char_count;
     let added_bytes = pad_count
@@ -1419,14 +1427,14 @@ fn builtin_pad(
 
     let mut out = String::new();
     out.try_reserve_exact(total_bytes)
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     if pad_on_left {
         for _ in 0..pad_count {
             out.push(fill_ch);
         }
-        out.push_str(&text);
+        out.push_str(text.as_str());
     } else {
-        out.push_str(&text);
+        out.push_str(text.as_str());
         for _ in 0..pad_count {
             out.push(fill_ch);
         }
@@ -1541,7 +1549,7 @@ fn builtin_fmt(args: &[Value], line: u32) -> Result<Value, WispError> {
             return Err(string_too_long("fmt", line));
         }
         out.try_reserve(added)
-            .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+            .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
         out.push_str(before);
         out.push_str(&rendered);
         rest = after;
@@ -1550,7 +1558,7 @@ fn builtin_fmt(args: &[Value], line: u32) -> Result<Value, WispError> {
         return Err(string_too_long("fmt", line));
     }
     out.try_reserve(rest.len())
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     out.push_str(rest);
     Ok(Value::Str(Rc::new(out)))
 }
@@ -1656,14 +1664,14 @@ fn builtin_enumerate(
         let items = list.borrow();
         let mut v = Vec::new();
         v.try_reserve_exact(items.len())
-            .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+            .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
         v.extend(items.iter().cloned());
         v
     };
     let mut pairs = Vec::new();
     pairs
         .try_reserve_exact(snapshot.len())
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     for (idx, item) in snapshot.into_iter().enumerate() {
         let pair = objects.new_list(alloc::vec![Value::Int(idx as i64), item]);
         pairs.push(pair);
@@ -1791,7 +1799,7 @@ fn builtin_list_files(
     names.sort();
     let mut out = Vec::new();
     out.try_reserve_exact(names.len())
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     for n in names {
         out.push(Value::Str(Rc::new(n)));
     }

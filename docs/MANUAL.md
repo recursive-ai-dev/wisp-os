@@ -127,8 +127,9 @@ WISP OS is three things stacked on each other:
    GDT, IDT, page tables, physical-frame allocator, heap, interrupt controllers,
    timer, keyboard drivers and disk driver. It draws by writing pixels straight
    into the firmware-provided GOP framebuffer using an embedded 8x16 bitmap font.
-2. **A shell.** A `>` prompt with fourteen commands. It is deliberately small: its
-   job is to run programs, show the machine's state, and manage the save disk.
+2. **A shell.** A `>` prompt with thirty commands (the full list is in
+   [Chapter 12](#12-the-shell)). It is deliberately small: its job is to run
+   programs, show the machine's state, and manage the save disk.
 3. **A language, WISP.** A small dynamically-typed scripting language with
    integers, strings, lists, maps, functions, closures and pixel graphics. You
    write plain-text `.wisp` files on any ordinary computer, copy them to the boot
@@ -165,12 +166,12 @@ useful computer need?", and a place where every layer is small enough to read.
 
 | Item | Value |
 |---|---|
-| Kernel version | 1.1.0 (`Cargo.toml`; banner and `version` read it at compile time) |
-| Save format | version 2 (version 1 disks still mount and upgrade on first save) |
-| Binary | `BOOTX64.EFI`, about 308 KB, unsigned |
+| Kernel version | 1.5.0 (`Cargo.toml`; banner and `version` read it at compile time) |
+| Save format | version 3 chained records up to 64 KiB (versions 1 and 2 records still mount; version 1 upgrades on first save) |
+| Binary | `BOOTX64.EFI`, about 512 KB, unsigned |
 | Toolchain | Rust nightly, `x86_64-unknown-uefi`, `uefi` crate pinned `=0.30.0` |
-| Last full QEMU verification | 2026-10-19 nightly (`rustc 1.101.0-nightly (07e526db9)`) |
-| Host tests | 229 (`cd tests/host && cargo test --release`) |
+| Last full QEMU verification | 2026-12-05 (`rustc` per `rust-toolchain.toml`: nightly-2026-10-21) |
+| Host tests | 350 (`cd tests/host && cargo test --release`) |
 | Bundled programs | 15 in `esp/APPS/` |
 
 ## 2. Design principles and the charter
@@ -249,7 +250,7 @@ unverified; the verification ledger distinguishes hardware from emulator checks.
 | **Firmware** | 64-bit UEFI | No BIOS/CSM path, no 32-bit build. |
 | **Secure Boot** | Must be off | The binary is unsigned ([Chapter 9](#9-booting-real-hardware)). |
 | **Display** | A UEFI GOP framebuffer | Effectively universal. Resolution must fit an 8x16 text console. No GPU driver. |
-| **Keyboard** | PS/2 (or firmware emulation of it), **or** a USB HID *boot-protocol* keyboard on an **xHCI** root port | US layout only. No hubs, no hot-plug. |
+| **Keyboard** | PS/2 (or firmware emulation of it), **or** a USB HID *boot-protocol* keyboard on an **xHCI** root port | Seven layouts (`keymap`; US default). No hubs, no hot-plug. |
 | **Storage (optional)** | AHCI SATA, NVMe, or xHCI root-port USB BOT storage | Writable saves require native 512-byte sectors. Native 4 KiB NVMe/USB are read-only; no UAS, hubs or IDE-mode SATA. |
 | **Memory** | 256 MB is comfortable | The kernel heap is a fixed 8 MiB; the rest is frame-allocated for page tables and buffers. |
 | **Network** | None | By design. |
@@ -621,10 +622,19 @@ An unknown command prints `unknown command: <name>` in red.
 | `clear` | Clear the screen. |
 | `echo <text>` | Print `<text>` back. |
 | `ls [APPS\|PROGRAMS]` | List bundled apps and saved programs, or one origin. |
+| `cat <name>` | Print a saved program's (or bundled app's) source, one screen at a time. |
+| `rm <name>` | Delete a saved program (`prog.<name>`) from the save disk. |
+| `cp <src> <dst>` | Copy a saved program or bundled app to saved program `prog.<dst>`. |
+| `mv <src> <dst>` | Rename saved program `prog.<src>` to `prog.<dst>`. |
+| `export <name>` | Print a program's source framed with BEGIN/END markers, to the screen and serial. |
 | `run <name>` | Run a saved program, falling back to a bundled app. |
 | `ide [name]` / `edit [name]` | Open Wisp Studio to edit, save, check and run a program. |
 | `wisp` | Open the interactive WISP prompt. |
 | `uptime` | Time since boot. |
+| `date` | Current wall-clock date and time. |
+| `dmesg` | Print the kernel diagnostic log ring. |
+| `lspci` | List discovered PCI devices. |
+| `keymap [layout]` | Show or switch the keyboard layout. |
 | `mem` | Heap and physical-memory use. |
 | `version` | Kernel version and which hardware protections are live. |
 | `save <key> <value>` | Store a string on the save disk. |
@@ -634,36 +644,37 @@ An unknown command prints `unknown command: <name>` in red.
 | `disks` | List native disks, mount/format state and the selected save disk. |
 | `disk <n>` | Select a disk for this boot without formatting. |
 | `format` | Provision the selected save region. **Erases.** Asks first. |
-
-There is no `reboot`, `halt` or `poweroff` command. To leave, use your machine's
-power button or the emulator's quit. (This is a roadmap item: [Chapter 42](#42-horizon-1-the-machine-gets-a-voice-and-a-door).)
+| `reboot` | Flush the disk cache and cold-reset the machine. |
+| `poweroff` | Flush the disk cache and request firmware shutdown. |
+| `halt` | Flush the disk cache, disable interrupts, and halt the CPU. |
 
 ### `help`
 
 Prints the command list and the editing reminder:
 
 ```text
-Available commands:
-  help          Show this list of commands
-  clear         Clear the screen
-  echo <text>   Print <text> back to the screen
-  ls [APPS|PROGRAMS] List bundled apps and saved programs
+Available commands (type 'help <cmd>' for details):
+  help [cmd]    Show this list or help for one command
+  clear / echo  Clear the screen / print text back
+  ls / cat <n>  List APPS & PROGRAMS / print a program's source
   run <name>    Run a saved program or bundled WISP app
   ide [name]    Wisp Studio: edit, save, check and run ('edit' also works)
   wisp          Interactive WISP prompt ('exit' to leave)
-  uptime        Show elapsed time since boot (timer ticks)
-  mem           Show heap and physical memory usage
-  version       Show the kernel version and protections
-  save <k> <v>  Save <v> under key <k> on the selected save disk
-  load <k>      Print the value saved under key <k>
-  keys          List every key on the save disk
-  delete <k>    Delete key <k> from the save disk
-  disks         List AHCI, NVMe and USB disks and the selected save disk
-  disk <n>      Select a disk for save/load (does not format it)
-  format        Set up the selected disk for saves (ERASES save region; asks)
-Press Esc to stop a running program. Arrows, Home, End and Delete edit
-a line; Up and Down recall earlier ones.
+  uptime / date Show elapsed uptime or wall-clock date and time
+  dmesg / lspci Print kernel boot log ring or PCI device inventory
+  keymap [name] Show or switch keyboard layout (us/uk/de/fr/es/dvorak/colemak)
+  mem / version Show memory usage or kernel version and protections
+  save / load   save <k> <v> or load <k> on the selected save disk
+  keys / delete List or delete keys on the save disk
+  disks / disk  List disks or select disk <n>; 'format' initializes saves
+  reboot / poweroff / halt  Restart, power off, or halt the machine
+  Press Esc to stop a running program. Tab completes commands and apps;
+PageUp/PageDown scroll back; Arrows, Home, End, Delete and Up/Down edit.
 ```
+
+`help <command>` prints one line of usage for that command; `help ide` also
+lists the Studio function keys. `rm`, `cp`, `mv` and `export` have detailed
+help entries too.
 
 ### `echo <text>`
 
@@ -677,13 +688,16 @@ including sizes; `ls PROGRAMS` shows only saved sources. Other paths are unavail
 
 ```text
 > ls
-     adventure.wisp  (5338 bytes) [bundled]
-     bounce.wisp  (2014 bytes) [bundled]
+     adventure.wisp  (5338 bytes) [bundled] -- a small self-contained text adventure.
+     bounce.wisp  (2014 bytes) [bundled] -- a short, fully automatic demo: one square bouncing
      ...
      main.wisp  [saved prog.main]
 > ls /somewhere
 ls: '/somewhere': no live filesystem after boot (try 'ls', 'ls APPS' or 'ls PROGRAMS')
 ```
+
+A bundled app is followed by `-- <description>`, taken from the first `#` comment
+line of its source. Saved programs are listed as `[saved prog.<name>]`.
 
 > **The snapshot is taken once, at boot.** A file you add to the stick afterwards,
 > or edit on another computer, does not appear until the next boot. Programs saved
@@ -723,8 +737,10 @@ cursor vertically and horizontally. Non-ASCII text is preserved but displayed as
 | F1 | Show help; any key returns. |
 | F2 | Save the whole source as `prog.<name>`. |
 | F3 | List bundled and saved names; type a name to open or create it. Esc cancels. |
+| F4 | Search forward from the cursor for text (wraps around). Enter on the prompt repeats the last search. |
 | F5 | Run the current buffer in a fresh interpreter session. Esc stops it; any key returns from output to the editor. |
 | F6 | Check syntax without running. |
+| F7 | Jump to a 1-based line number (clamped to the last line). |
 | F10 / Esc | Leave Studio. |
 
 Syntax and runtime errors select the reported source line. Opening another
@@ -734,14 +750,16 @@ cancel; a failed save keeps the buffer open. The `*` beside the name marks chang
 Saving needs a formatted selected save disk with native 512-byte sectors. If the disk is blank, leave Studio and
 use the shell's `format` command first ([Chapter 15](#15-persistence-saving-data)).
 Without persistence, editing, checking and running still work in memory. Studio
-holds at most **16 KiB**, while each existing save slot holds **4042 source bytes**.
+holds at most **64 KiB** (65536 bytes), and a saved program uses save-format v3
+multi-slot chained records, which hold up to **64 KiB** of source.
 A larger buffer is never truncated: saving reports an error and preserves it.
 
 Saved source survives reboot and takes precedence over a bundled app of the same
 name. `APPS` files on the boot volume remain unchanged. Use `ls PROGRAMS` to find
 saved sources, `run <name>` to run one from the shell, or `delete prog.<name>` to
 remove it. Programs share the existing 63-key store with application data. Studio
-currently edits one buffer at a time and has no source export command.
+edits one buffer at a time; from the shell, `cat <name>` prints a program's source
+and `export <name>` copies it out (both below).
 
 ### `wisp`
 
@@ -791,6 +809,63 @@ report.
 See [Chapter 15](#15-persistence-saving-data), which covers them together with
 their limits and failure modes.
 
+### `cat <name>`, `rm <name>`, `cp <src> <dst>`, `mv <src> <dst>`
+
+These manage saved programs (`prog.<name>` keys on the save disk):
+
+```text
+> cat demo
+print("Hello, WISP!");
+> cp demo demo2
+copied 'demo' -> prog.demo2
+> mv demo2 howdy
+renamed prog.demo2 -> prog.howdy
+> rm howdy
+removed prog.howdy
+```
+
+`cat` pages long sources one screen at a time (`Space`/`Enter` continues,
+`q` or `Esc` quits). `cp` accepts a bundled app as the source and always
+writes a saved program; `mv` renames a saved program only. All three use the
+same case-insensitive names as `run`: 1-27 ASCII letters, digits, underscores
+or hyphens, with an optional `.wisp` suffix. `delete prog.<name>` from
+[Chapter 15](#15-persistence-saving-data) still works and does the same thing
+as `rm <name>`.
+
+### `export <name>`
+
+Prints a program's source framed with BEGIN/END markers, to the screen and to
+the serial console if one is attached ([Chapter 42](#42-horizon-1-the-machine-gets-a-voice-and-a-door)).
+The header carries the normalized name and the byte count:
+
+```text
+> export demo
+--- BEGIN WISP EXPORT demo.wisp (22 bytes) ---
+print("Hello, WISP!");
+--- END WISP EXPORT ---
+```
+
+With a serial cable, `export` is the copy-out path from the machine to another
+computer.
+
+### `date`, `dmesg`, `lspci`, `keymap [layout]`
+
+- `date` prints the current wall-clock date and time from the real-time clock,
+  using the saved `sys.tz` minute offset if one is set.
+- `dmesg` prints the kernel's 32 KiB diagnostic log ring, including the boot
+  log and the reasons any `APPS` file was skipped.
+- `lspci` lists discovered PCI devices (and Intel VMD volumes).
+- `keymap` with no argument lists the layouts and marks the active one; `keymap
+  de` switches (us, uk, de, fr, es, dvorak, colemak) and persists the choice in
+  `sys.keymap` when a formatted save disk is selected.
+
+### `reboot`, `poweroff`, `halt`
+
+Three ways to leave. Each flushes the selected disk's cache first. `reboot`
+cold-resets the machine; `poweroff` asks the firmware to shut down (if the
+firmware refuses, the machine stays on and says so); `halt` disables
+interrupts and halts the CPU ("It is now safe to turn off the machine.").
+
 ## 13. Editing a line, and the keyboard
 
 Every line of typed input (the `>` prompt, the `wisp>` prompt, and a program's
@@ -805,6 +880,10 @@ Every line of typed input (the `>` prompt, the `wisp>` prompt, and a program's
 | Delete | Delete the character under the cursor. |
 | Up / Down | Recall earlier / later lines. **Only at `>` and `wisp>`** (a game's `input()` must not recall shell commands). |
 | Enter (including keypad Enter) | Submit the line. |
+
+The PS/2 keyboard's numeric keypad produces no digits (no NumLock state is
+tracked; only keypad Enter is decoded). A USB keyboard's keypad types digits
+and `.` as its HID descriptors define them.
 | Esc | Context-dependent, see below. |
 
 **What Esc does, by context**
@@ -824,11 +903,13 @@ history, separate from the shell's, and it survives from one `wisp` session to t
 next until the machine restarts. The editor handles lines longer than the screen
 width and screens that scroll while you type.
 
-**Layout.** The keyboard tables are **US layout only**, scancode set 1 for PS/2 and
-the HID usage table for USB. Shift works. Caps Lock, Num Lock, Scroll Lock, Ctrl
-and Alt are recognised and discarded rather than mis-decoded. F1-F10 and Page
-Up/Down reach Studio on both keyboards; ordinary line prompts ignore them and Tab.
-Characters outside printable ASCII cannot be typed. (Other layouts: Part VI.)
+**Layout.** The active layout is **US by default**; the shell's `keymap` command
+switches between us, uk, de, fr, es, dvorak and colemak
+([Chapter 12](#12-the-shell)) and remembers the choice in `sys.keymap`. Shift,
+Caps Lock (letters only) and AltGr (Right Alt) work. Scancode set 1 drives PS/2
+and the HID usage table drives USB. F1-F10 and Page Up/Down reach Studio on both
+keyboards; ordinary line prompts ignore them and Tab. Characters the active
+layout cannot produce cannot be typed.
 
 **Display.** The console is an 8x16 bitmap font drawn straight into the
 framebuffer, ASCII only. Text in a program may contain other UTF-8 (a string's
@@ -2462,11 +2543,11 @@ allocation.
 | Free-heap reserve a script may not dip below | 1.5 MiB | `out of memory`, script stopped |
 | `line()` coordinates | +/-200,000 | error |
 | Save key | 1-32 bytes | error |
-| Save value encoding | 4047 bytes | error |
+| Save value encoding (`save()`, shell `save`) | 4047 bytes | error |
 | Save keys | 63 | error |
 | Studio program name | 1-27 ASCII letters, digits, `_` or `-` | error |
-| Studio buffer | 16 KiB | open or insertion rejected without truncation |
-| Saved program source | 4042 bytes | save fails; editor buffer remains intact |
+| Studio buffer | 64 KiB (65536 bytes) | open or insertion rejected without truncation |
+| Saved program source | 64 KiB (65536 bytes) | save fails; editor buffer remains intact |
 | Kernel heap | 8 MiB (fixed) | |
 | Mainline stack | 1 MiB (guard-paged) | |
 | Typed line | 1024 characters | extra keystrokes ignored |
@@ -2488,10 +2569,11 @@ rebooting, `run main` runs the saved source. F3 opens a different name or create
 a new program; `edit` is an alias for `ide`. See the full key list and limits in
 [Chapter 12](#12-the-shell).
 
-The source limit is 4042 bytes for persistence and 16 KiB for an editor buffer.
-Opening a bundled example and saving it creates a saved override; it never writes
-to the boot stick. `delete prog.<name>` removes that override. Exporting source
-from the save store is future work.
+The source limit is **64 KiB** (65536 bytes), both for the editor buffer and for
+persistence (v3 multi-slot chained records). Opening a bundled example and saving it
+creates a saved override; it never writes to the boot stick. `rm <name>` (or
+`delete prog.<name>`) removes that override. To copy source out, use the shell's
+`cat` or `export` ([Chapter 12](#12-the-shell)).
 
 ### Importing from another computer
 
@@ -2522,14 +2604,19 @@ precedence over an imported app; remove its `prog.<name>` key to run the importe
 A file that is too big, too long-named, not UTF-8 or past the count is skipped, and the
 reason is written **only to the debug port** (`debug.log` under QEMU). On real hardware
 that port does not exist, so the only symptom is that `ls` lacks the file. If a program
-you copied is missing from `ls`, check the table above first. (A visible boot-log screen
-and serial output are roadmap items: [Chapter 42](#42-horizon-1-the-machine-gets-a-voice-and-a-door).)
+you copied is missing from `ls`, check the table above first. `ls` counts skipped
+files (`(2 skipped: see dmesg)`), and `dmesg` and the serial console show the
+reasons ([Chapter 42](#42-horizon-1-the-machine-gets-a-voice-and-a-door)).
 
 ### Programs cannot read or write files
 
-A script cannot open other files on the stick or write anything except through
-`save`/`load`. There is also no `import`: one `.wisp` file is one whole program. Share
-code between programs by pasting, until modules exist ([Chapter 43](#43-horizon-2-the-language-grows-up)).
+A script cannot open arbitrary files on the stick or raw disk sectors. Its
+persistence is the `save`/`load` 63-key store plus the sandboxed file builtins
+(`read_file`, `write_file`, `append_file`, `list_files`, `delete_file`),
+which are confined to `file.<name>` keys on the same save store
+([Chapter 44](#44-horizon-3-the-machine-stops-needing-another-computer)).
+Modules are loaded with `import("name")` from the boot stick's `LIB` folder,
+read-only ([Chapter 43](#43-horizon-2-the-language-grows-up)).
 
 ### Writing a good program for this machine
 
@@ -2808,11 +2895,13 @@ Two drivers feed **one queue** of key bytes, so either keyboard works at any tim
 
 IRQ1, scancode set 1 (what every controller speaks unless reprogrammed). The handler reads
 the 8042 only when the status register says the output buffer is full and the byte is not
-from the auxiliary (mouse) port. It tracks Shift, decodes printable ASCII through two
-tables (unshifted and shifted, US layout), turns the `0xE0`-prefixed arrows, Home, End and
+from the auxiliary (mouse) port. It tracks Shift, Caps Lock and AltGr (Right Alt), and
+decodes printable ASCII through the active layout's tables (unshifted, shifted and
+AltGr; [Chapter 13](#13-editing-a-line-and-the-keyboard)), turns the `0xE0`-prefixed
+arrows, Home, End and
 Delete into the line editor's key codes (`0x80`-`0x86`, above anything ASCII can produce).
 Page Up/Down use `0x87`-`0x88`, and F1-F10 use `0x90`-`0x99`; USB uses the same codes.
-It **discards** other unsupported keys (Ctrl/Alt, lock keys, the "fake shift"
+It **discards** other unsupported keys (Ctrl/Alt, Num and Scroll Lock, the "fake shift"
 codes some keyboards wrap arrows in) rather than mis-decode it.
 
 The queue and Esc: Esc sets a **stop-request flag** that the interpreter polls; it is also
@@ -3893,16 +3982,16 @@ unselected disk to stay byte-identical. GPT parser fuzzing (H0-9). **Size L tota
 
 ### H3-4: the program store and file commands
 
-**Partially implemented.** Studio saves sources under `prog.<name>` using the
-current v2 store, with a 4042-byte source limit. `run <name>` searches saved
+**Partially implemented.** Studio saves sources under `prog.<name>` using v3
+multi-slot chained records, with a 64 KiB source limit. `run <name>` searches saved
 programs first, then the APPS snapshot; `ls` shows both origins, with `ls APPS`
-and `ls PROGRAMS` filters. `delete prog.<name>` removes a saved program.
+and `ls PROGRAMS` filters. `rm`, `cp` and `mv` manage saved programs, `cat <name>`
+prints one, and `delete prog.<name>` still removes a saved program.
 
-**Remaining design.** Use v3 for larger sources and add `rm`, `cp`, `mv`, `cat`,
-and `export <name>` (source to the screen and serial console, optionally base64).
-With H1-1 and a serial cable, `export` becomes the copy-out path; with H4-3 it
-could write a second USB stick. **Future tests.** Round-trip a 100 KiB program;
-power-loss during `cp`. **Size M.**
+**Remaining design.** Optional base64 in `export <name>` (source to the screen and
+serial console). With H1-1 and a serial cable, `export` becomes the copy-out path;
+with H4-3 it could write a second USB stick. **Future tests.** Round-trip a
+maximum-size (64 KiB) program; power-loss during `cp`. **Size M.**
 
 ### H3-5: Wisp Studio (`ide` / `edit`)
 
@@ -3912,18 +4001,19 @@ power-loss during `cp`. **Size M.**
 uses a hardware-independent UTF-8 text buffer plus a native full-screen view.
 It has line numbers, scrolling, arrows, Home/End, Page Up/Down, Backspace/Delete,
 autoindented Enter and Tab stops. F1 shows help, F2 saves, F3 opens or creates,
-F5 runs, F6 checks syntax, and F10/Esc leaves. Dirty-buffer replacement requires
+F4 searches forward (Enter repeats the last search), F5 runs, F6 checks syntax,
+F7 jumps to a line, and F10/Esc leaves. Dirty-buffer replacement requires
 Save, Discard or Cancel. Runs use fresh interpreter sessions; reported errors
 select the source line. Initial syntax colors use a small tolerant highlighter;
-syntax checks use the real lexer and parser. Buffers are capped at 16 KiB and
-save slots at 4042 source bytes.
+syntax checks use the real lexer and parser. Buffers and saved sources are
+capped at 64 KiB (v3 multi-slot records).
 
-**Remaining design.** Search, go-to-line, richer line/column diagnostics (H2-4),
-lexer token spans for coloring, and larger buffers with v3 persistence. The
-longer-term bounds remain the 256 KiB file cap and 32,768 lines, with clean errors.
+**Remaining design.** Richer line/column diagnostics (H2-4) and lexer token
+spans for coloring. The longer-term bounds remain the 256 KiB file cap and
+32,768 lines, with clean errors.
 
 **Future tests.** Expand operation and rendered-screen coverage as these features
-land; exercise larger source round-trips once v3 exists. **Size L.**
+land; exercise maximum-size source round-trips. **Size L.**
 
 ### H3-6: sandboxed file builtins
 
@@ -4419,8 +4509,8 @@ map(f, l)  filter(f, l)  reduce(f, l, 0)  sort_by(l, f)
 ### Limits you will actually hit
 
 `256` nested calls · `128` syntax depth · `32,768` list/map entries · `256 KiB` string · `16 KiB` print/str ·
-`32` byte key · `63` keys · `4047` byte value · `4042` byte saved source ·
-`16 KiB` Studio buffer · `1 MiB`/`256 KiB`/`64` APPS budgets.
+`32` byte key · `63` keys · `4047` byte value · `64 KiB` saved source ·
+`64 KiB` Studio buffer · `1 MiB`/`256 KiB`/`64` APPS budgets.
 
 ## Appendix B: A grammar for WISP
 
@@ -4481,7 +4571,7 @@ assignments; a `fn NAME` is legal only at the top level; strings compare in byte
 | Prompt, typing dead | Ch. 10 and Ch. 29: hub, hot-plug, boot keyboard, handoff |
 | `unknown command` | Ch. 12: shell commands are case-sensitive |
 | `run: ... not found in bundled apps or saved programs` | Ch. 12 and 25: `ls APPS`, `ls PROGRAMS`, names and boot-time imports |
-| Studio `Save failed: ...` | Ch. 12 and 15: formatted selected disk, 4042-byte source limit and shared key capacity |
+| Studio `Save failed: ...` | Ch. 12 and 15: formatted selected disk, 64 KiB source limit and shared key capacity |
 | `expected ';'` | Ch. 18 gotcha 1 |
 | `unexpected character 'ï'` | Ch. 25: UTF-8 BOM (now handled transparently) |
 | `expected bool here` | Ch. 17 step 3: no truthiness |
@@ -4541,16 +4631,21 @@ It is the founding constraint: there is no network code in the binary at all. Ad
 deliberate project decision made out loud ([Chapter 49](#49-non-goals-and-decisions-to-make-out-loud)), not a patch.
 
 **How do I get a program *off* the machine?**
-Source export is not available yet. Bundled apps remain on the boot stick, and
-Studio keeps saved sources as `prog.<name>` values on the save disk. The roadmap
-adds `cat` and `export` over serial ([Chapter 44](#44-horizon-3-the-machine-stops-needing-another-computer)).
+The shell's `export <name>` prints the source framed with BEGIN/END markers to
+the screen and serial; `cat <name>` just prints it. Bundled apps remain on the
+boot stick, and Studio keeps saved sources as `prog.<name>` values on the save
+disk ([Chapter 12](#12-the-shell)).
 
 **Can a program read or write files?**
-No. Only `save`/`load`, into the 63-key store. There is no `import` either.
+Not arbitrary files. A program has `save`/`load` (the 63-key store) and the
+sandboxed file builtins (`read_file`, `write_file`, `append_file`, `list_files`,
+`delete_file`), which are confined to `file.<name>` keys on the same save store
+([Chapter 44](#44-horizon-3-the-machine-stops-needing-another-computer)).
 
 **How big can a saved value be?**
-Its encoding must fit in 4047 bytes, and there are at most 63 keys. Larger values need the planned save
-format v3 (H3-1).
+For `save()` and the shell's `save`, the encoding must fit in 4047 bytes, and there
+are at most 63 keys. Saved programs (`prog.<name>`) and files (`file.<name>`) use
+v3 multi-slot chained records and hold up to 64 KiB.
 
 **What does `format` actually erase?**
 The selected disk's Wisp save region: 513 sectors, about 256 KiB. On an

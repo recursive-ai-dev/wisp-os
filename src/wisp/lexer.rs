@@ -125,7 +125,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, WispError> {
             }
             // Keep room for both this token and EOF. Vec's geometric
             // growth stays within MAX_TOKENS (a power of two).
-            tokens.try_reserve(2).map_err(|_| WispError::new(line, super::interp::OUT_OF_MEMORY_MESSAGE))?;
+            tokens.try_reserve(2).map_err(|_| WispError::uncatchable(line, super::interp::OUT_OF_MEMORY_MESSAGE))?;
         }
 
         match c {
@@ -197,7 +197,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>, WispError> {
                                             "unknown escape sequence '\\{}'",
                                             other as char
                                         ),
-                                    ).with_col((i.saturating_sub(line_start)) as u32));
+                                    // Columns are 1-based everywhere else: the
+                                    // caret belongs under the offending escape
+                                    // character, not under the backslash.
+                                    ).with_col((i - line_start + 1) as u32));
                                 }
                             };
                             s.push(escaped);
@@ -389,16 +392,25 @@ pub fn lex(src: &str) -> Result<Vec<Token>, WispError> {
                 }
             }
             other => {
+                // Source is UTF-8 but identifiers/keywords are ASCII-only by
+                // design; a stray non-ASCII byte outside a string is one
+                // byte of a multi-byte character. Report the byte value
+                // rather than casting it to a (almost always wrong, often
+                // non-printable) char.
                 return Err(WispError::new(
                     line,
-                    alloc::format!("unexpected character '{}'", other as char),
+                    if other.is_ascii() {
+                        alloc::format!("unexpected character '{}'", other as char)
+                    } else {
+                        alloc::format!("unexpected byte 0x{:02x}", other)
+                    },
                 ).with_col(col));
             }
         }
     }
 
     let eof_col = (i.saturating_sub(line_start) + 1) as u32;
-    tokens.try_reserve(1).map_err(|_| WispError::new(line, super::interp::OUT_OF_MEMORY_MESSAGE))?;
+    tokens.try_reserve(1).map_err(|_| WispError::uncatchable(line, super::interp::OUT_OF_MEMORY_MESSAGE))?;
     tokens.push(Token {
         tok: Tok::Eof,
         line,

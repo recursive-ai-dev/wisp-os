@@ -1,5 +1,9 @@
-# WISP OS Horizons 1–3 Expansion Ledger (v1.3.0 → v1.5.0)
+# WISP OS Horizons 1–3 Expansion Ledger (v1.3.0 → v1.5.1)
 _Tracks Horizons 1–3. The post-1.5.0 local-LLM WIP was reviewed and dropped on 2026-12-05; see the resolution record at the bottom._
+
+## v1.5.1 — Polishing pass (`VERIFIED`)
+- **POLISH-1** (`VERIFIED`): Full-tree review and hardening: language-core fixes (`rand()` span overflow, `pcall` uncatchable-flag semantics, diagnostics), save-format hardening (winner-chain reclamation protection, corrupt-winner delete/repair, generation-`u64::MAX` sentinel, partition-before-magic discovery), and shell/UI fixes (Tab completion, scrollback consistency, lazy completion candidates, Pause key, F4 wrap). Full account in `CHANGES.md` ("v1.5.1 polishing pass"). Verified: host suite 350/350, Python suites 26/26, QEMU acceptance 47/47 checks, release packaging with live ISO.
+- **POLISH-2** (`VERIFIED`): Documentation reconciled with the code (`docs/WISP_LANGUAGE.md`, `docs/SAVE_FORMAT.md`, `docs/MANUAL.md`, `src/save_format.rs` module doc, `src/shell.rs` doc). Version 1.5.0 → 1.5.1 across `Cargo.toml`, `README.md`, `docs/RELEASE_NOTES.md`.
 
 Status flow: `PENDING → IN_PROGRESS → VERIFIED`; `BLOCKED` requires an external dependency.
 Blueprint: `implementation_plan.md` and `docs/MANUAL.md` (Chapters 42–44).

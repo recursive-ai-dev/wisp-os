@@ -12,8 +12,11 @@ language (v1) was deliberately **text and logic only**; v2 is landing in
 pieces: pixel/graphics primitives (their own section below, and in full
 depth `docs/WISP_GRAPHICS.md`), then `for` loops, slicing, string
 indexing and the string and list builtins, then maps, then functions as
-values and closures. See "What's still not in WISP" at the end for what's
-deliberately missing.
+values and closures. Later additions have kept the same shape -- compound
+assignments (`+=` and friends), bitwise, formatting and integer builtins,
+`pcall`/`error` for recovering from runtime errors, and `import` for
+multi-file programs with a small standard library ("Modules" below). See
+"What's still not in WISP" at the end for what's deliberately missing.
 
 To try things out without writing a file, type `wisp` at the shell
 prompt: an interactive prompt that runs each line as you type it (see
@@ -131,7 +134,9 @@ let grid = [[1, 2], [3, 4]];             # and nest
 - **`insert(list, i, value)`** / **`remove(list, i)`** add or take out
   the element at any position; **`sort(list)`** and **`reverse(list)`**
   reorder in place; **`find`/`contains`** search; **`range(n)`** builds
-  `[0, 1, ..., n - 1]`. See "Built-in functions".
+  `[0, 1, ..., n - 1]`; **`enumerate(list)`** pairs each element with its
+  index and **`last(list)`** returns the final element. See "Built-in
+  functions".
 - **`len(list)`** returns the element count (the same `len()` used for
   strings; it dispatches on whichever type you pass it).
 - Lists are **shared and mutable, not copied**: assigning a list to a new
@@ -170,7 +175,9 @@ let grid = [[1, 2], [3, 4]];             # and nest
   tens of megabytes when written out). So: `print` output for one value
   stops after 16 KiB and ends with `...(truncated)`; `str()` of a value
   longer than that is a runtime error; `==` gives up with an error after
-  visiting 100,000 elements; `save()` rejects anything whose encoding
+  visiting 100,000 elements or descending more than 64 levels into one
+  value (the same display limit, so anything `print` shows fully is
+  always comparable); `save()` rejects anything whose encoding
   exceeds one slot (4055 bytes) as soon as it gets that far. A list
   holds at most 32,768 elements and a string at most 256 KiB. If a
   program runs the kernel heap down to its reserve it is stopped with an
@@ -274,7 +281,9 @@ UTF-8, an offset must land on the first byte of a character:
 The string builtins (details under "Built-in functions"): `split`,
 `join`, `find`, `contains`, `replace`, `upper`, `lower`, `trim`,
 `starts_with`, `ends_with`, `chars`, `repeat`, `chr`, `ord`, plus `len`,
-`str` and `int`. Like `+`, none of them builds a string over 256 KiB.
+`str` and `int`, and the formatting builtins `pad_left`/`pad_right`,
+`hex`, `bin`, `fixed` and `fmt`. Like `+`, none of them builds a string
+over 256 KiB.
 
 `esp/APPS/calc.wisp` -- an arithmetic calculator whose expression parser
 is written in WISP -- is the worked example.
@@ -357,6 +366,56 @@ print(reduce(add, filter(is_even, map(square, range(6))), 0));   # 0+4+16 = 20
 
 `esp/APPS/tasks.wisp` is the worked example: a to-do list whose commands
 are a map from what you type to the function that handles it.
+
+### Catching errors: pcall and error
+
+Two builtins let a program deal with a runtime error instead of stopping:
+
+- `error(msg)` -- raises a runtime error right here, at this line, with
+  `msg` as its message. `msg` may be any value (it is converted as
+  `print()` would be). The ordinary use is rejecting bad input from
+  inside a helper, as `math.wisp`'s `clamp` does:
+  `if lo > hi { error("clamp() lower bound exceeds upper bound"); }`.
+- `pcall(f, arg, ...)` -- "protected call": calls `f` with the remaining
+  arguments and always returns a map. If the call returns normally, the
+  map is `{"ok": true, "value": <what f returned>}`. If a runtime error
+  is raised anywhere inside the call -- by `error()`, or by anything
+  else (a type mismatch, a missing key, an index past the end of a
+  list) -- the map is `{"ok": false, "error": <the message>,
+  "line": <the line it was raised on>}` and the program carries on:
+
+  ```
+  fn safe_ratio(a, b) { return a / b; }
+  let r = pcall(safe_ratio, 10, 0);
+  if r["ok"] {
+      print(r["value"]);
+  } else {
+      print("line " + str(r["line"]) + ": " + r["error"]);
+  }
+  ```
+
+  Like `map` and `filter`, `pcall` takes the function itself as a value;
+  a built-in works too (`pcall(int, "x")` reports the failed conversion
+  as a map instead of stopping).
+
+- **What `pcall` cannot catch.** Esc and out-of-memory are not errors a
+  program may handle: pressing Esc (see "Stopping a program") and
+  running the heap down to its reserve stop the program even from inside
+  a `pcall`, so stopping is always available no matter how a script is
+  written. Only the interpreter's own Esc and out-of-memory paths are
+  uncatchable -- an `error()` call whose *message text* happens to equal
+  one of those stop messages is still an ordinary, catchable error. A
+  parse error is not a runtime error and never reaches a `pcall`. And
+  `pcall`'s *own* argument mistakes -- a first argument that is not a
+  function, no arguments at all -- are ordinary errors at the `pcall()`
+  call itself, not something it catches.
+- **What the error map holds.** Only the message and the line. The
+  source-line, caret and call-stack extras described under "Errors" are
+  for the person reading the screen; an error caught by `pcall` becomes
+  data and carries neither.
+- **The call is cleaned up.** The recursion and nesting counters the
+  call used are given back, so a `pcall`'d call that died near the
+  recursion limit does not leave that budget spent.
 
 ## Closures
 
@@ -441,7 +500,9 @@ x = x + 1;      # reassignment: no `let`
 - A variable must be declared with `let` before it's used or assigned.
   Assigning to an undeclared name is a runtime error (this is deliberate:
   it catches typos instead of silently creating a new global, which is a
-  common source of bugs in dynamically-typed toy languages).
+  common source of bugs in dynamically-typed toy languages). A compound
+  assignment like `x += 1` (see "Statements") reads `x` before it
+  writes, so it needs `x` declared too.
 - **A `fn NAME(...)` declaration is top-level only** (not nested inside
   other functions or blocks). Its body can see:
   - its own parameters and any `let` it declares itself (including
@@ -480,7 +541,10 @@ x = x + 1;      # reassignment: no `let`
   this scope" error only fires for a second `let` of the same name
   within the *same* block (e.g. two `let x` statements back to back at
   the same nesting level) -- rebind with plain assignment instead if
-  that's what you meant.
+  that's what you meant. A function's parameters share the body's one
+  scope frame, so `let`-ing a parameter's name at the top of the same
+  body is that same error too: `fn f(x) { let x = 1; ... }` is rejected
+  (assign `x = 1;` instead).
 
 ## Operators
 
@@ -522,7 +586,10 @@ Semantics:
 ```
 let NAME = EXPR;                 # declare + initialize
 NAME = EXPR;                     # reassign
+NAME += EXPR;                    # compound assignment: shorthand for NAME = NAME + EXPR
+                                 # (-= *= /= %= all work the same way)
 NAME[INDEX] = EXPR;              # list element or map entry assignment (chains: a[i][j] = EXPR;)
+NAME[INDEX] += EXPR;             # the same shorthand on an element or entry
 
 if EXPR { ... }
 if EXPR { ... } else { ... }
@@ -556,6 +623,18 @@ error. Each pass runs in its own fresh scope holding `x`, so
 "already declared" error. `break` and `continue` work as in `while`.
 `for i in range(10) { ... }` is the counting loop.
 
+**Compound assignments** (`+=`, `-=`, `*=`, `/=`, `%=`) are pure
+shorthand: `x += e;` is exactly `x = x + e;`, with the same type rules
+and the same overflow/division-by-zero errors as the operator underneath.
+They are evaluated as *read the current value, then evaluate the
+right-hand side, then store*, and they work on index targets as well as
+plain variables: `score += bonus;`, `a[i] *= 2;`, `counts[key] += 1;`,
+`grid[y][x] += 1;`. For an index target the object and index expressions
+are each evaluated once, and a map entry must already exist -- compound
+assignment reads before it writes, so a missing key is a runtime error
+where plain `=` would have added the entry. Assigning to a slice is
+still an error, as it is for plain `=`.
+
 Function declarations may appear anywhere at the top level of a program
 (not nested inside other functions, not inside `if`/`while` bodies) and
 are all registered before the program's top-level statements start
@@ -581,13 +660,20 @@ indices and binary operators.
 
 ## Built-in functions
 
-These are always available and cannot be shadowed by `let` or redefined
-by `fn`:
+The original builtins are always available and cannot be shadowed by
+`let` or redefined by `fn`: `fn print(x) { ... }` is rejected before the
+program even starts. The builtins added later (the bitwise, formatting
+and integer helpers, `enumerate`, `last`, `pcall`, `error`, `import`,
+`beep`, `date` and the five file builtins in the lists below) yield
+instead: a `let` or `fn` of the same
+name shadows them, so an older program that happened to use one of those
+names for its own variable keeps working unchanged.
 
 - `print(a, b, ...)` -- converts every argument to text (as `str()`
   would) and writes them to the screen separated by a single space,
   followed by a newline. `print()` with no arguments prints a blank line.
-- `input(prompt)` -- writes `prompt` to the screen (no trailing newline),
+- `input()` / `input(prompt)` -- with a prompt, writes it to the screen
+  (no trailing newline);
   then blocks (idling the CPU between keystrokes, same as the shell's own
   prompt) until the user presses Enter, and returns everything they typed
   as a `string`. The line can be edited while it is typed, as at the `>`
@@ -611,23 +697,42 @@ by `fn`:
   place. Runtime error if `list` is empty or isn't a `list`.
 - `int(v)` -- converts to `int`. If `v` is already an `int`, returned
   unchanged. If `v` is a `string`, it's parsed as a (possibly
-  `-`-prefixed) decimal integer; a string that isn't a valid integer is a
-  runtime error. `bool`/`nil` are not convertible (runtime error).
+  `-`-prefixed) decimal integer, ignoring surrounding whitespace; a
+  string that isn't a valid integer is a runtime error. `bool`/`nil` are
+  not convertible (runtime error). `int(s, base)` parses `s` in `base`
+  instead: an optional sign, then digits valid in `base` (2..=36,
+  case-insensitive), with a `0x`/`0b` prefix also accepted and stripped
+  in bases 16 and 2 -- `int("0xff", 16)` is `255`, `int("-1010", 2)` is
+  `-10`. A bad digit, an empty digit run, a base outside 2..=36, or a
+  non-string first argument is a runtime error.
 - `rand(lo, hi)` -- a pseudo-random `int` in the inclusive range
-  `[lo, hi]`. Seeded once at shell startup from the CPU's cycle counter,
-  so it varies run to run, but this is **not** cryptographically secure
-  randomness -- fine for game mechanics (dice, encounters, loot), not for
-  anything security-sensitive.
+  `[lo, hi]`. The draw is computed in 128-bit precision, so even a range
+  spanning the whole `int` type stays inside `[lo, hi]`. `lo` greater
+  than `hi` is a runtime error. Seeded once at shell startup from the
+  CPU's cycle counter, so it varies run to run, but this is **not**
+  cryptographically secure randomness -- fine for game mechanics (dice,
+  encounters, loot), not for anything security-sensitive.
 - `sleep_ms(n)` -- pause execution for at least `n` milliseconds, rounded
   up to the kernel's 10 ms timer tick (idles the CPU with `hlt` between
   ticks; does not spin). `sleep_ms(0)` returns immediately. Pressing Esc
   ends the sleep at once and stops the program (see "Stopping a program").
   Useful for pacing text output or animation frames. Runtime error for a
   negative or non-`int` argument.
+- `beep(hz, ms)` -- sounds the PC speaker at `hz` hertz for `ms`
+  milliseconds (or until Esc is pressed, which stops the program and
+  silences the speaker -- see "Stopping a program"). `hz` must be in
+  20..=20000 and `ms` in 0..=60000 (`beep(440, 0)` is a silent no-op);
+  anything else is a runtime error. Returns `nil`.
 - `time_ms()` -- milliseconds since the machine booted, as an `int`, from
   the kernel's monotonic clock (it advances in 10 ms steps). Subtract two
   readings to measure elapsed time; `esp/APPS/stopwatch.wisp` is the
   worked example.
+- `date()` -- the machine's wall-clock time as a `map` with the `int`
+  fields `year`, `month` (1..=12), `day` (1..=31), `hour`, `minute`,
+  `second` (0..=59; a leap second is clamped to 59), read from the
+  real-time clock at boot and advanced by the monotonic clock. A
+  timezone offset set with the shell's `date` command (`sys.tz`) is
+  applied. Runtime error if the machine has no usable clock.
 - `clear()` -- clears the screen, same as the shell's `clear` command.
 - `save(key, value)` -- persists `value` under the string `key` on the
   machine's AHCI save disk (a second disk, separate from the read-only
@@ -657,6 +762,19 @@ by `fn`:
   counter (or starts at 0 if there isn't one yet), increments it, saves it
   back, and prints how many times the machine has booted -- the same
   program prints a higher number every time you reboot and run it again.
+- `read_file(name)` / `write_file(name, text)` / `append_file(name, text)`
+  / `list_files()` / `delete_file(name)` -- a small sandboxed text store,
+  separate from the `save`/`load` keys: names live in a `file.<name>`
+  namespace on the save disk, so a script's files never collide with
+  saved values. `read_file` returns the stored text (`nil` if there is
+  none), `write_file` overwrites or creates, `append_file` adds to the
+  end (creating if missing), `list_files()` returns a new sorted `list`
+  of the names, and `delete_file` removes one (`true` if it existed).
+  A name must be a non-empty `string` of letters, digits, `_`, `-` and
+  `.` that neither starts nor ends with `.` (at most 27 bytes), and each
+  file holds at most 64 KiB of text.
+  All of these are runtime errors when there is no save disk, the name
+  is invalid, or the store is full; they are as crash-safe as `save`.
 - `screen_width()` -- the framebuffer's width in pixels. Fixed for the
   life of the program (the display mode is set once at boot). See
   "Graphics" below.
@@ -725,6 +843,14 @@ Lists (in place unless noted):
 - `range(n)` -- a new list `[0, 1, ..., n - 1]`; `range(a, b)` --
   `[a, a + 1, ..., b - 1]`. Empty if the end is not past the start. At
   most 32,768 elements.
+- `enumerate(list)` -- a new list of `[index, element]` pairs,
+  `[0, list[0]]` first (`for pair in enumerate(words) { ... }` is the
+  counted walk over a list). Works from a snapshot, like `for` does, so
+  the original list is untouched and may even be changed while the pairs
+  are being built. At most 32,768 pairs.
+- `last(list)` -- the final element of `list` (the one `pop` would
+  remove, without removing it). An empty list or a non-list argument is
+  a runtime error.
 - `find`/`contains` -- see Strings above; both also search lists.
 
 Maps (see "Maps"; everything here is in key order):
@@ -744,10 +870,81 @@ Maps (see "Maps"; everything here is in key order):
 Numbers and types:
 
 - `abs(n)` -- the absolute value of an int.
-- `min(a, b)` / `max(a, b)` -- the smaller/larger of two ints, or of two
-  strings (in the order `<` uses).
+- `min(...)` / `max(...)` -- the smallest/largest of two or more ints
+  (`max(1, 5, 3)` is `5`) or of two or more strings (in the order `<`
+  uses), or of the elements of a single list of all ints, or of all
+  strings -- `max(scores)` with no second argument. On a tie the earlier
+  argument or element stands. An empty list, a lone non-list argument,
+  or a mix of ints and strings is a runtime error.
+- `divmod(a, b)` -- both results of one division: a new two-element list
+  `[a / b, a % b]`, with the same truncating, sign-following semantics
+  as the `/` and `%` operators (`divmod(7, 3)` is `[2, 1]`,
+  `divmod(-7, 3)` is `[-2, -1]`). Division by zero, and the one overflow
+  case `divmod(-9223372036854775808, -1)`, are runtime errors.
+- `pow(base, exp)` -- `base` raised to the non-negative int `exp`
+  (`pow(2, 10)` is `1024`; `pow(x, 0)` is `1`). A negative exponent is a
+  runtime error, and so is an answer that would not fit in an `int` --
+  "integer overflow", not a silently wrapped value.
+- `isqrt(n)` -- the integer square root: the largest `r` with
+  `r * r <= n` (`isqrt(17)` is `4`). A negative `n` is a runtime error.
+- `muldiv(a, b, c)` -- `a * b / c` computed in 128-bit precision, so the
+  product may pass 64 bits without harm as long as the final quotient
+  fits: `muldiv(4000000000, 4000000000, 2)` is `8000000000000000000`,
+  where `4000000000 * 4000000000` alone would be an overflow error.
+  Division by zero, and a quotient that doesn't fit in an `int`, are
+  runtime errors. The safe way to scale one measured quantity by a ratio
+  (`fixed.wisp` in the standard library builds on it).
+- `sum(list)` -- the total of a list of ints; `sum([])` is `0`. A
+  non-int element, or a total that overflows, is a runtime error.
 - `type(v)` -- `"nil"`, `"bool"`, `"int"`, `"string"`, `"list"`, `"map"`
   or `"func"`.
+
+Bits and colors (see also `rgb()` under "Graphics" -- a color is a plain
+int, and these builtins are how a script takes one apart or packs one by
+hand):
+
+- `band(a, b)` / `bor(a, b)` / `bxor(a, b)` -- bitwise and/or/xor of two
+  ints, over all 64 bits of their two's-complement representation
+  (`band(12, 10)` is `8`).
+- `bnot(a)` -- bitwise complement: every bit flipped (`bnot(0)` is
+  `-1`).
+- `shl(a, n)` / `shr(a, n)` / `lshr(a, n)` -- `a` shifted left/right by
+  `n` bit positions, `n` in 0..=63 (anything else is a runtime error).
+  `shl` discards the bits that pass the 64-bit mark rather than
+  reporting overflow; `shr` is the *arithmetic* shift, copying the sign
+  bit in from the left (`shr(-8, 1)` is `-4`); `lshr` is the *logical*
+  shift, filling with zeros (`lshr(-8, 1)` is `9223372036854775804`).
+- `rgb_parts(color)` -- the inverse of `rgb()`: a new list
+  `[r, g, b]` for a packed color (`rgb_parts(16711680)` is
+  `[255, 0, 0]`). `color` must be an int in 0..=16777215, exactly as the
+  drawing builtins require.
+
+Formatting text and numbers (every result is a new string; none longer
+than 256 KiB):
+
+- `pad_left(s, width)` / `pad_right(s, width)` -- `s` padded out to
+  `width` characters with spaces on the left/right;
+  `pad_left(s, width, fill)` pads with the one-character string `fill`
+  instead. `s` may be any value (it is converted as `str()` would be),
+  `width` must be a non-negative int, and padding is counted in
+  *characters*, so a multi-byte character still counts as one. A value
+  already at least `width` characters long comes back unchanged. The way
+  to line up columns: `pad_left(str(score), 5)`.
+- `hex(n)` / `bin(n)` -- `n` as lowercase hexadecimal/binary digits,
+  with a leading `-` when negative and no prefix or padding: `hex(255)`
+  is `"ff"`, `bin(5)` is `"101"`, `hex(-16)` is `"-10"`. Parse such a
+  string back with `int(s, 16)` / `int(s, 2)`.
+- `fixed(n, scale)` -- `n` rendered as a decimal number scaled by
+  `scale`: `fixed(1234, 100)` is `"12.34"`, `fixed(-5, 100)` is
+  `"-0.05"`, `fixed(42, 1)` is `"42"`. `scale` must be a positive power
+  of 10, and the fractional part always shows exactly that many digits,
+  zero-filled. The way to print a fixed-point quantity (a temperature
+  times 100, a price in hundredths) without floats.
+- `fmt(template, a, b, ...)` -- a new string with each `{}` in
+  `template` replaced by the corresponding argument, converted as
+  `str()` would be (`fmt("{} hp ({})", name, hp)`). The number of `{}`
+  placeholders must equal the number of arguments, or the call is a
+  runtime error; a `{}` inside an *argument* is never substituted.
 
 Functions as arguments (see "Functions as values"): `map(f, list)`,
 `filter(f, list)`, `reduce(f, list, start)` and `sort_by(list, f)`.
@@ -769,8 +966,10 @@ graphics share one framebuffer are covered in full in
 - **Color**: a plain `int`, packed as `0xRRGGBB` (`rgb(255, 0, 0)` and
   the equivalent literal `16711680` both mean pure red). Build one with
   `rgb(r, g, b)`, or write the packed literal directly if you already
-  know it. WISP has no bitwise operators, so `rgb()` is the only way to
-  build a color from its channels at the language level.
+  know it; `rgb_parts(color)` unpacks one again into `[r, g, b]`. WISP
+  has no bitwise *operators* (only the `band`/`bor`/`shl` builtins), so
+  `rgb()` remains the natural way to build a color from its channels at
+  the language level.
 - **`fill_screen()` vs `clear()`**: `fill_screen(color)` repaints every
   pixel but never touches the text cursor; `clear()` repaints the screen
   to the console's own background color *and* resets the cursor to the
@@ -792,21 +991,143 @@ rect(x, y, size, size, color);
 `esp/APPS/canvas.wisp` (an interactive drawing tool exercising every one
 of these builtins) are the worked examples.
 
+## Modules
+
+`import("name")` runs another WISP file -- a *module* -- and gives you
+back its value:
+
+```
+let math = import("math");
+print(math.gcd(36, 24));        # 12
+
+let text = import("text");
+print(text.word_wrap(long_text, 40));
+```
+
+- **Where modules come from.** The name is looked up as `LIB/<name>.wisp`
+  among the files the shell read off the boot USB's `LIB` folder at
+  startup (the `.wisp` may be left off the name, and the lookup ignores
+  case). Every machine also carries the five standard-library modules
+  below built into the kernel itself, so `import("math")` works even on
+  a USB stick with no `LIB` folder at all -- and a `math.wisp` on the
+  stick takes precedence, replacing the built-in one.
+- **What a module is.** An ordinary WISP program, run for its value: its
+  top-level statements run once, and if it executes a top-level
+  `return EXPR;`, that value is what `import` gives back. A module with
+  no `return` imports as `nil`. The convention the standard library
+  follows is to define functions and return a map of them, so callers
+  write `math.gcd(...)` -- but a module may return anything: a single
+  function, a table of constants, a list built once at load time.
+- **Modules have their own globals.** A module's top-level `let`s and
+  `fn`s go into a scope frame of the module's own, not into the
+  importing program's globals: the importer receives only the value the
+  module returns, and everything the module declares stays private to
+  it. A module's functions see the module's own top-level variables --
+  that is what their "globals" are -- and, like any WISP code, fall back
+  to the session's shared globals and declared functions for a name they
+  don't declare themselves, so a module function can read a global the
+  importing program set, or call a helper the importing program declared.
+  The reverse never happens: nothing the module declares leaks out
+  except through its returned value. Both sides see all the builtins.
+- **One evaluation per session.** A module is run the first time
+  `import` names it in a session -- one `run` of a program is one
+  session; an interactive `wisp` session is one across all its lines.
+  Every later `import` of the same name, from the same file or a
+  different one, returns the same stored value without running the
+  module again, so a module's top-level code runs exactly once no matter
+  how many files import it.
+- **Cycles are errors.** A module that imports itself, or two modules
+  that import each other through any chain, is a runtime error naming
+  the whole chain: `import cycle detected: a -> b -> a`. Modules may
+  also nest at most 16 deep.
+- **Names.** 1-32 characters of letters, digits, `_` and `-`, used
+  case-insensitively and lowercased, so `import("MATH")` and
+  `import("math")` are the same module. Anything else (including an
+  empty name) is a runtime error.
+- **Errors in a module** are reported with the module named, and the
+  source line shown is the module's (see "Errors"):
+  `wisp: LIB/math.wisp: line 19: ...`.
+
+### The standard library
+
+Five modules ship in `esp/LIB/` and are also compiled into the kernel,
+so they are always available:
+
+- `math` -- `gcd(a, b)`, `lcm(a, b)`, `clamp(x, lo, hi)`, `isqrt(n)`,
+  `power(base, exp)` and `abs_diff(a, b)`: checked wrappers around the
+  integer builtins above (`lcm` goes through `muldiv`, `clamp` rejects a
+  backwards range with `error`).
+- `strings` -- `pad_left(s, width, fill)`, `pad_right(s, width, fill)`,
+  `center(s, width, fill)`, `wrap(text, width)` (word-wraps to lines
+  joined with `\n`) and `join_fmt(items, sep, template)` (joins the items
+  after running each through `fmt`).
+- `text` -- `wrap_lines(text, width)` (the list of wrapped lines) and
+  `word_wrap(text, width)` (the same, joined into one string).
+- `collections` -- `copy_list(xs)`, `copy_map(m)`, `zip(a, b)`,
+  `enumerate(xs)` (the builtin, as a map entry), `group_by(xs, key_fn)`
+  (a map from each key to the list of elements producing it),
+  `unique(xs)` and `flatten(xs)` (one level deep).
+- `fixed` -- fixed-point arithmetic on scaled ints that cannot overflow
+  mid-computation: `SCALE` (1000), `fixed_mul(a, b, scale)` and
+  `fixed_div(a, b, scale)` (both via `muldiv`), and `to_text(n, scale)`
+  (via `fixed()`).
+
 ## Errors
 
 WISP never crashes the shell. Every parse error and every runtime error
 (type mismatch, undefined variable, division by zero, wrong argument
-count, stack overflow, and so on) is caught, reported to the screen as a
-single line in the form:
+count, stack overflow, and so on) is caught, reported to the screen, and
+control returns to the `>` prompt exactly as if the `run` command had
+been any other shell command. A buggy script cannot crash or lock up the
+machine: even an infinite `while true { }` loop can be stopped with Esc
+(next section).
+
+The first line of every report is always the same shape:
 
 ```
 wisp: line N: <message>
 ```
 
-and control returns to the `>` prompt exactly as if the `run` command had
-been any other shell command. A buggy script cannot crash or lock up the
-machine: even an infinite `while true { }` loop can be stopped with Esc
-(next section).
+Below it, indented two spaces, come whatever of these the error can
+provide:
+
+- **The source line itself** -- the text of line N, so the message can
+  be read against the code. (A line over 256 bytes is left out rather
+  than scrolled off the screen.)
+- **A caret under the offending character**, for lex and parse errors,
+  which know the exact column -- the token that confused the parser is
+  pointed at directly:
+
+  ```
+  wisp: line 3: unexpected string literal
+    let n = 1 "two";
+              ^
+  ```
+
+  Runtime errors know the line but not the column, so their source line
+  appears without a caret.
+- **The call stack** -- `in name (called from line M)`, one line per
+  user function or closure the error unwound out of, innermost call
+  first, at most 16 of them. Builtins add no frames.
+
+  ```
+  wisp: line 9: division by zero
+    return total / count;
+    in average (called from line 17)
+    in main (called from line 25)
+  ```
+
+An error raised inside an imported module is attributed to the module,
+with the module's own source line shown:
+
+```
+wisp: LIB/math.wisp: line 19: clamp() lower bound exceeds upper bound
+```
+
+All of this is extra detail on the same error: the first line's shape is
+unchanged, the interactive `wisp>` prompt reports in exactly the same
+form and carries on, and an error caught by `pcall` (above) is data, not
+output -- its map holds only the message and the line.
 
 ## Stopping a program
 
@@ -829,8 +1150,8 @@ wisp: line 31: stopped (Esc pressed)
 Anything typed into the program after it stopped is discarded, so it
 never leaks onto the shell's `>` prompt; and an Esc pressed at the prompt
 itself (where it clears the half-typed command line) never stops the next
-program you run. A program cannot catch or ignore Esc -- WISP has no
-exception handling, by design, so stopping is always available.
+program you run. A program cannot catch or ignore Esc -- not even through
+`pcall` (see "Catching errors") -- so stopping is always available.
 `esp/APPS/primes.wisp` (a never-ending compute loop) and
 `esp/APPS/stopwatch.wisp` (a never-ending `sleep_ms()` loop) exist to be
 stopped this way.
@@ -888,13 +1209,16 @@ solid while it grows:
   { ... };`, for a function local to another).
 - No anonymous-function shorthand: a closure's body is always a `{ }`
   block with a `return`.
-- No floating point.
-- No string formatting beyond `+`, `str()`, `repeat()` and the string
-  builtins.
-- No file I/O from within a script (scripts can't read/write other files
-  on the volume; only the shell's `run` command reads the script file
-  itself).
-- No `import`/multi-file programs -- one `.wisp` file is one whole program.
+- No floating point (`fixed(n, scale)` and the `fixed` module stand in
+  for the common cases).
+- No file I/O beyond a script's own sandboxed text store (the
+  `read_file`/`write_file` builtins, whose names are restricted to
+  short letters/digits/`_`/`-`/`.` strings on the save disk): a script
+  cannot open an arbitrary path on the volume, and only the shell's
+  `run` command reads the script file itself.
+- No user-written modules outside the read-only `LIB` folder: `import()`
+  loads what shipped on the boot USB (or the built-in standard library),
+  never anything a script wrote.
 
 None of these are hard blockers for text adventures, quiz games, dice
 games, calculators, or similar small text-mode programs.

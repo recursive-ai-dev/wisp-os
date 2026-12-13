@@ -669,7 +669,7 @@ impl Interp<'_, '_> {
             // (cheap: refcount bumps, no deep copy), so changing the list
             // or map inside the loop cannot change -- or endlessly extend
             // -- what it visits.
-            let items = snapshot(&iterable).ok_or_else(|| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+            let items = snapshot(&iterable).ok_or_else(|| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
             for item in items {
                 match self.run_for_pass(var, item, body, line, stack)? {
                     Flow::Break(_) => break,
@@ -1049,7 +1049,7 @@ impl Interp<'_, '_> {
                 }
                 let mut out = String::new();
                 out.try_reserve_exact(b - a)
-                    .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+                    .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
                 out.push_str(&text[a..b]);
                 Ok(Value::Str(Rc::new(out)))
             }
@@ -1057,7 +1057,7 @@ impl Interp<'_, '_> {
                 let mut items = Vec::new();
                 items
                     .try_reserve_exact(b - a)
-                    .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+                    .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
                 items.extend(list.borrow()[a..b].iter().cloned());
                 Ok(self.session.objects.new_list(items))
             }
@@ -1176,7 +1176,7 @@ impl Interp<'_, '_> {
         let mut items = Vec::new();
         items
             .try_reserve_exact(len)
-            .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+            .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
         items.extend(a.iter().cloned());
         items.extend(b.iter().cloned());
         drop((a, b));
@@ -1187,10 +1187,10 @@ impl Interp<'_, '_> {
     /// call: the user's Esc, and the host's heap reserve.
     fn check_interrupts(&mut self, line: u32) -> Result<(), WispError> {
         if self.host.stop_requested() {
-            return Err(WispError::new(line, STOPPED_MESSAGE));
+            return Err(WispError::uncatchable(line, STOPPED_MESSAGE));
         }
         if self.host.memory_low() {
-            return Err(WispError::new(line, OUT_OF_MEMORY_MESSAGE));
+            return Err(WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE));
         }
         Ok(())
     }
@@ -1521,13 +1521,16 @@ impl Interp<'_, '_> {
 
         self.call_depth = saved_call_depth;
         self.nesting = saved_nesting;
-        self.session.error_details = super::ErrorDetails::default();
 
         if let Err(ref err) = call_res {
             if err.is_uncatchable() {
+                // Re-raise with the diagnostics intact: the call-stack and
+                // module context collected inside the pcall still describe
+                // where the stop happened, and the caller needs them.
                 return Err(err.clone());
             }
         }
+        self.session.error_details = super::ErrorDetails::default();
         self.check_interrupts(line)?;
 
         let mut entries = BTreeMap::new();
@@ -1589,7 +1592,7 @@ impl Interp<'_, '_> {
 
     fn hof_result_vec(len: usize, line: u32) -> Result<Vec<Value>, WispError> {
         let mut out = Vec::new();
-        out.try_reserve_exact(len).map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        out.try_reserve_exact(len).map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
         Ok(out)
     }
 
@@ -1621,7 +1624,7 @@ impl Interp<'_, '_> {
             self.check_interrupts(line)?;
             match self.call_callee(&func, vec![item.clone()], line)? {
                 Value::Bool(true) => {
-                    out.try_reserve(1).map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+                    out.try_reserve(1).map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
                     out.push(item);
                 }
                 Value::Bool(false) => {}
@@ -1658,7 +1661,7 @@ impl Interp<'_, '_> {
         let (func, list) = Self::hof_args(&args, "sort_by", 2, 1, 0, line)?;
         let items = Self::hof_snapshot(&list, line)?;
         let mut keyed: Vec<(Value, Value)> = Vec::new();
-        keyed.try_reserve_exact(items.len()).map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        keyed.try_reserve_exact(items.len()).map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
         for item in items {
             self.check_interrupts(line)?;
             let key = self.call_callee(&func, vec![item.clone()], line)?;
@@ -1924,7 +1927,7 @@ fn concat(a: &str, b: &str, line: u32) -> Result<Value, WispError> {
     }
     let mut out = String::new();
     out.try_reserve_exact(len)
-        .map_err(|_| WispError::new(line, OUT_OF_MEMORY_MESSAGE))?;
+        .map_err(|_| WispError::uncatchable(line, OUT_OF_MEMORY_MESSAGE))?;
     out.push_str(a);
     out.push_str(b);
     Ok(Value::Str(Rc::new(out)))

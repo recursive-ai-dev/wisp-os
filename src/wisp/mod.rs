@@ -39,6 +39,11 @@ pub struct WispError {
     pub line: u32,
     pub col: u32,
     pub message: String,
+    /// True only for the interpreter's own Esc-stop and out-of-memory
+    /// errors, which `pcall` must never catch. Tracked as a flag rather
+    /// than by comparing against the sentinel messages, so a script's own
+    /// `error("stopped (Esc pressed)")` stays an ordinary, catchable error.
+    uncatchable: bool,
 }
 
 impl WispError {
@@ -47,6 +52,19 @@ impl WispError {
             line,
             col: 0,
             message: message.into(),
+            uncatchable: false,
+        }
+    }
+
+    /// Construct one of the interpreter's own uncatchable errors (Esc stop,
+    /// out of memory). Only the interpreter's interrupt and resource paths
+    /// may raise these; `error()` never can.
+    pub fn uncatchable(line: u32, message: impl Into<String>) -> Self {
+        Self {
+            line,
+            col: 0,
+            message: message.into(),
+            uncatchable: true,
         }
     }
 
@@ -88,7 +106,7 @@ impl WispError {
 
     /// Errors that must never be caught by `pcall` (user Esc stop and heap exhaustion).
     pub fn is_uncatchable(&self) -> bool {
-        self.message == interp::STOPPED_MESSAGE || self.message == interp::OUT_OF_MEMORY_MESSAGE
+        self.uncatchable
     }
 }
 

@@ -17,6 +17,10 @@ use uefi::proto::console::gop::PixelFormat;
 use crate::font::{self, GLYPH_HEIGHT, GLYPH_WIDTH};
 
 pub const SCROLLBACK_MAX_ROWS: usize = 200;
+/// Upper bounds on the text grid (and so on the scrollback cell arrays).
+/// Modes whose full character grid would exceed these use the top-left
+/// region, keeping the grid and the scrollback tracking consistent; they
+/// also bound the grid allocation to 256x128 cells regardless of mode.
 const MAX_TRACKED_COLS: usize = 256;
 const MAX_TRACKED_ROWS: usize = 128;
 
@@ -165,9 +169,16 @@ impl Console {
         if cols == 0 || rows == 0 {
             return Err("display resolution is too small for an 8x16 text console");
         }
+        // The scrollback cell grid must cover every row and column the
+        // cursor can ever reach, or the tracked region and the real screen
+        // desynchronize (cells outside the caps are never captured and
+        // never repainted, so scrollback redraws leave stale pixels). Clamp
+        // the text grid to the caps instead: on modes larger than
+        // MAX_TRACKED_* the console uses the top-left region, and grid,
+        // cursor and scrollback stay consistent by construction.
+        let cols = cols.min(MAX_TRACKED_COLS);
+        let rows = rows.min(MAX_TRACKED_ROWS);
 
-        let tracked_cols = cols.min(MAX_TRACKED_COLS);
-        let tracked_rows = rows.min(MAX_TRACKED_ROWS);
         let mut console = Self {
             fb,
             fb_len,
@@ -182,9 +193,9 @@ impl Console {
             fg: FOREGROUND,
             bg: BLACK,
             scrolls: 0,
-            tracked_cols,
-            tracked_rows,
-            screen_cells: vec![ScrollCell::blank(FOREGROUND, BLACK); tracked_cols * tracked_rows],
+            tracked_cols: cols,
+            tracked_rows: rows,
+            screen_cells: vec![ScrollCell::blank(FOREGROUND, BLACK); cols * rows],
             history_rows: VecDeque::new(),
             view_offset: 0,
         };

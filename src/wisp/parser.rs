@@ -56,7 +56,7 @@ impl<'t> Parser<'t> {
             return Err(WispError::new(
                 self.peek_line(),
                 format!("program is nested too deeply (over {MAX_SYNTAX_DEPTH} levels of blocks/expressions)"),
-            ));
+            ).with_col(self.peek_col()));
         }
         self.height = height;
         Ok(node)
@@ -71,7 +71,7 @@ impl<'t> Parser<'t> {
             return Err(WispError::new(
                 self.peek_line(),
                 format!("program is nested too deeply (over {MAX_SYNTAX_DEPTH} levels of blocks/expressions)"),
-            ));
+            ).with_col(self.peek_col()));
         }
         Ok(())
     }

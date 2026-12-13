@@ -49,6 +49,9 @@ fn live_bytes() -> isize {
 struct TestHost {
     out: String,
     saved: std::collections::BTreeMap<String, Vec<u8>>,
+    /// When set, `rand_u64` returns this instead of the fixed 4, so tests
+    /// can drive `rand()` through extreme draws.
+    rand: Option<u64>,
 }
 
 impl Host for TestHost {
@@ -61,7 +64,7 @@ impl Host for TestHost {
     fn clear(&mut self) {}
     fn sleep_ms(&mut self, _ms: u64) {}
     fn rand_u64(&mut self) -> u64 {
-        4
+        self.rand.take().unwrap_or(4)
     }
     fn save(&mut self, key: &str, value: &Value) -> Result<(), &'static str> {
         let bytes = save_format::encode(value)?;
@@ -673,4 +676,132 @@ fn accepted_combined_trees_drop_on_a_small_stack() {
         drop(program);
         drop(tokens);
     });
+}
+
+// ---- polishing pass (v1.5.1): rand() span overflow, pcall sentinel strings -
+
+/// `rand(lo, hi)` across (nearly) the full i64 span: the draw is computed in
+/// i128, so an offset that does not fit in i64 (here `u64::MAX % 2^64` under
+/// the old `offset as i64` cast) must still produce a value inside
+/// `[lo, hi]` -- not panic under overflow checks, and not wrap out of range.
+#[test]
+fn rand_over_a_span_wider_than_i64_stays_in_range() {
+    let mut host = TestHost::default();
+    host.rand = Some(u64::MAX);
+    let src = concat!(
+        "let lo = 0 - 9223372036854775807 - 1;",
+        "let hi = 9223372036854775807;",
+        "let r = rand(lo, hi);",
+        "if r >= lo and r <= hi { print(\"in range\"); } else { print(\"out of range\"); }",
+    );
+    let r = wisp::run_source(src, &mut host);
+    if let Err(e) = r {
+        panic!("script failed: {e}\n--- output ---\n{}", host.out);
+    }
+    assert_eq!(host.out, "in range\n");
+}
+
+/// A user `error()` whose message happens to equal one of the interpreter's
+/// own sentinel strings is an ordinary error: `pcall` must catch it, not
+/// re-raise it. Uncatchability is a raise-site property (the uncatchable
+/// flag), not a property of the message text.
+#[test]
+fn error_with_a_sentinel_message_is_still_catchable_by_pcall() {
+    for sentinel in ["stopped (Esc pressed)", "out of memory (the script used up the heap reserve and was stopped)"] {
+        let src = format!(
+            "let r = pcall(fn () {{ error({sentinel:?}); }}); \
+             if r[\"ok\"] {{ print(\"unexpected ok\"); }} else {{ print(\"caught:\", r[\"error\"]); }}",
+        );
+        let out = run_ok(&src);
+        assert_eq!(out, format!("caught: {sentinel}\n"), "sentinel: {sentinel}");
+    }
+}
+
+// ---- polishing pass (v1.5.1): save-format hardening ------------------------
+
+const TEST_OFF_GENERATION: usize = 1 + 32 + 4 + 4; // state + key + len + checksum
+
+/// A winner whose generation field was corrupted to `u64::MAX` must not
+/// permanently brick its key. Readers skip that copy (an older intact copy
+/// wins, or the key reads as absent), and an explicit overwrite repairs the
+/// key -- instead of every future save failing with "generation counter
+/// exhausted", which is what deriving the new generation from the corrupt
+/// winner's own field did.
+#[test]
+fn a_generation_overflow_winner_never_bricks_its_key() {
+    let hba = Hba::new(2048);
+    unsafe { save_format::provision(&hba, hba.total_sectors()) }.unwrap();
+    unsafe { save_format::save(&hba, "k", &Value::Int(1)) }.unwrap();
+    unsafe { save_format::save(&hba, "k", &Value::Int(2)) }.unwrap();
+
+    // Corrupt the generation-2 winner (the second save's slot). The
+    // generation field sits inside the header checksum span, so this
+    // corrupts the checksum too -- exactly the crash-mid-save-plus-bit-flip
+    // state the repair path is for.
+    let mut winner_lba = None;
+    for slot in 0..2u64 {
+        let mut sector = [0u8; 512];
+        unsafe { hba.read_sector(1 + slot * 8, &mut sector) }.unwrap();
+        let generation = u64::from_le_bytes(
+            sector[TEST_OFF_GENERATION..TEST_OFF_GENERATION + 8].try_into().unwrap(),
+        );
+        if generation == 2 {
+            sector[TEST_OFF_GENERATION..TEST_OFF_GENERATION + 8]
+                .copy_from_slice(&u64::MAX.to_le_bytes());
+            hba.seed(1 + slot * 8, &sector);
+            winner_lba = Some(1 + slot * 8);
+        }
+    }
+    assert!(winner_lba.is_some(), "no generation-2 copy found on the disk");
+
+    // The corrupt copy is invisible: the key reads as absent (the older
+    // generation-1 copy was already retired when the generation-2 save
+    // committed), rather than surfacing a permanent checksum error.
+    let v = unsafe { save_format::load(&hba, "k") }.unwrap();
+    assert!(v.is_none(), "corrupt winner must read as absent, got {v:?}");
+
+    // The documented repair route works: overwrite the damaged key.
+    unsafe { save_format::save(&hba, "k", &Value::Int(3)) }.unwrap();
+    let v = unsafe { save_format::load(&hba, "k") }.unwrap();
+    assert!(matches!(v, Some(Value::Int(3))), "repair failed, got {v:?}");
+}
+
+/// A key whose winner is corrupt can still be deleted. Before the fix, the
+/// reclamation of the corrupt winner's stale siblings aborted the whole
+/// operation (the delete path passed no explicit replacement), so the
+/// documented recovery story -- overwrite-then-delete -- was the only way
+/// out, and a plain `delete` of a damaged key failed with a checksum error.
+#[test]
+fn a_corrupt_winner_does_not_block_deleting_its_key() {
+    let hba = Hba::new(2048);
+    unsafe { save_format::provision(&hba, hba.total_sectors()) }.unwrap();
+    unsafe { save_format::save(&hba, "k", &Value::Int(1)) }.unwrap();
+    unsafe { save_format::save(&hba, "k", &Value::Int(2)) }.unwrap();
+
+    // Flip a value byte in the generation-2 winner: checksum mismatch, the
+    // generation-1 stale sibling still present.
+    let mut winner_lba = None;
+    for slot in 0..2u64 {
+        let mut sector = [0u8; 512];
+        unsafe { hba.read_sector(1 + slot * 8, &mut sector) }.unwrap();
+        let generation = u64::from_le_bytes(
+            sector[TEST_OFF_GENERATION..TEST_OFF_GENERATION + 8].try_into().unwrap(),
+        );
+        if generation == 2 {
+            sector[TEST_OFF_GENERATION + 8] ^= 0xff;
+            hba.seed(1 + slot * 8, &sector);
+            winner_lba = Some(1 + slot * 8);
+        }
+    }
+    assert!(winner_lba.is_some(), "no generation-2 copy found on the disk");
+
+    let deleted = unsafe { save_format::delete(&hba, "k") }.unwrap();
+    assert!(deleted, "delete reported nothing to delete");
+    let v = unsafe { save_format::load(&hba, "k") }.unwrap();
+    assert!(v.is_none(), "key still readable after delete: {v:?}");
+
+    // The freed slots are reusable: a fresh save succeeds.
+    unsafe { save_format::save(&hba, "k", &Value::Int(9)) }.unwrap();
+    let v = unsafe { save_format::load(&hba, "k") }.unwrap();
+    assert!(matches!(v, Some(Value::Int(9))), "save after delete failed: {v:?}");
 }

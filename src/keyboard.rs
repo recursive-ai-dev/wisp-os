@@ -43,6 +43,8 @@ const CAPSLOCK_MAKE: u8 = 0x3A;
 const RALT_MAKE: u8 = 0x38;
 const RALT_BREAK: u8 = 0xB8;
 const EXTENDED_PREFIX: u8 = 0xE0;
+/// First byte of the scancode-set-1 Pause/Break sequence (0xE1 14 77 ...).
+const PAUSE_PREFIX: u8 = 0xE1;
 /// Highest bit of a scancode marks a break (key-release) code in set 1.
 const BREAK_BIT: u8 = 0x80;
 
@@ -57,6 +59,8 @@ struct RingBuffer {
     /// scancode byte is known to be part of an extended sequence (see
     /// [`extended_key`]).
     pending_extended: bool,
+    /// Set after an 0xE1 prefix: swallow the one byte that follows.
+    pending_pause_skip: bool,
     left_shift: bool,
     right_shift: bool,
     right_alt: bool,
@@ -71,6 +75,7 @@ impl RingBuffer {
             tail: 0,
             len: 0,
             pending_extended: false,
+            pending_pause_skip: false,
             left_shift: false,
             right_shift: false,
             right_alt: false,
@@ -192,6 +197,18 @@ impl RingBuffer {
         }
         if scancode == EXTENDED_PREFIX {
             self.pending_extended = true;
+            return;
+        }
+        if scancode == PAUSE_PREFIX {
+            // 0xE1-prefix sequences (Pause/Break: E1 14 77 E1 F0 14 F0 77)
+            // are not bound to anything. Swallow the prefix and the one
+            // byte that follows; without this, the sequence's 0x14 make
+            // bytes decode as stray `t` keystrokes.
+            self.pending_pause_skip = true;
+            return;
+        }
+        if self.pending_pause_skip {
+            self.pending_pause_skip = false;
             return;
         }
         match scancode {

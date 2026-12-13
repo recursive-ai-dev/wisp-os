@@ -1,6 +1,6 @@
 //! The interactive command shell: prompt, line editing, and command
-//! dispatch for `help`, `clear`, `echo`, `ls`, `run`, `ide`, `wisp`, `uptime`,
-//! `mem`, `version`, `save`, `load`, `keys`, `delete`, and `format`.
+//! dispatch. The command set lives in [`SHELL_COMMANDS`] (with `help`
+//! entries and dispatch arms), so that table is the authoritative list.
 //!
 //! Runs entirely on our own drivers (`keyboard.rs` for input, `clock.rs` for
 //! timing) -- there is no Boot Services left to lean on by the time this
@@ -243,8 +243,12 @@ impl Shell {
 
         loop {
             self.print_prompt(console);
-            let programs = self.completable_program_names();
-            let line = read_shell_prompt_line(console, &mut self.history, &programs);
+            // The completion candidate list is built lazily, inside the
+            // completer, so an Enter that never presses Tab never sweeps
+            // the save-slot headers off the disk.
+            let line = read_shell_prompt_line(console, &mut self.history, &mut || {
+                completable_program_names(&self.apps, self.save_disk.as_ref())
+            });
             console.newline();
             self.execute(line.trim(), console);
         }
@@ -278,29 +282,6 @@ impl Shell {
             let _ = writeln!(console, "Autorun (sys.autorun): {name}");
             self.cmd_run(console, &name);
         }
-    }
-
-    fn completable_program_names(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for (file, _) in &self.apps {
-            let stem = file.strip_suffix(".wisp").unwrap_or(file.as_str());
-            out.push(String::from(stem));
-            out.push(file.clone());
-        }
-        if let Ok(saved) = crate::projects::list(self.save_disk.as_ref()) {
-            for name in saved {
-                let with_ext = format!("{name}.wisp");
-                if !out.contains(&name) {
-                    out.push(name);
-                }
-                if !out.contains(&with_ext) {
-                    out.push(with_ext);
-                }
-            }
-        }
-        out.sort();
-        out.dedup();
-        out
     }
 
     fn print_prompt(&self, console: &mut Console) {
@@ -552,9 +533,13 @@ impl Shell {
     /// a second, WISP-independent verification surface that isolates "the
     /// driver is broken" from "the interpreter plumbing is broken."
     fn cmd_save(&mut self, rest: &str, console: &mut Console) {
-        let (key, value_text) = match rest.split_once(' ') {
-            Some((k, v)) => (k, v),
-            None => (rest, ""),
+        // A value is part of the documented usage; an empty one is only
+        // reachable with an explicit trailing space, never by omission.
+        let Some((key, value_text)) = rest.split_once(' ') else {
+            console.set_fg(gfx::ERROR);
+            console.write_str("save: expected 'save <key> <value>'\\n");
+            console.set_fg(gfx::FOREGROUND);
+            return;
         };
         if key.is_empty() {
             console.set_fg(gfx::ERROR);
@@ -696,14 +681,21 @@ impl Shell {
             None => ("?", "?"),
         };
         let total = disk.total_sectors();
+        // 513 sectors = 256.5 KiB; show the half so the prompt matches the
+        // save-format spec's own size line instead of silently truncating.
+        let region_kib_x2 = save_format::REGION_SECTORS * u64::from(storage::SECTOR_SIZE) * 2 / 1024;
+        let region_size = if region_kib_x2 % 2 == 0 {
+            format!("{} KiB", region_kib_x2 / 2)
+        } else {
+            format!("{}.5 KiB", region_kib_x2 / 2)
+        };
         console.set_fg(gfx::ERROR);
         let _ = write!(
             console,
-            "format: this ERASES sectors {first_sector}-{last_sector} ({} KiB) of:\n\
+            "format: this ERASES sectors {first_sector}-{last_sector} ({region_size}) of:\n\
              \x20 {}  model '{model}'  serial '{serial}'  {} MiB\n\
              {}\
              Type ERASE to continue, anything else to cancel: ",
-            save_format::REGION_SECTORS * u64::from(storage::SECTOR_SIZE) / 1024,
             disk.hba().location(),
             total * u64::from(storage::SECTOR_SIZE) / (1024 * 1024),
             if disk.is_mounted() {
@@ -964,7 +956,13 @@ impl Shell {
                     crate::projects::normalize_name(src),
                     crate::projects::normalize_name(dst),
                 ) {
-                    let _ = writeln!(console, "renamed prog.{s} -> prog.{d}");
+                    if s == d {
+                        // move_source treats this as a no-op; do not
+                        // present it as a rename that happened.
+                        let _ = writeln!(console, "prog.{s} unchanged");
+                    } else {
+                        let _ = writeln!(console, "renamed prog.{s} -> prog.{d}");
+                    }
                 }
             }
             Err(msg) => {
@@ -1398,7 +1396,10 @@ const KEYMAP_NAMES: &[&str] = &["us", "uk", "de", "fr", "es", "dvorak", "colemak
 fn read_shell_prompt_line(
     console: &mut Console,
     history: &mut History,
-    programs: &[String],
+    // Builds the Tab-completion candidate list. Called only when the user
+    // actually presses Tab: computing it sweeps every save-slot header off
+    // the disk, which would otherwise be paid on every plain Enter.
+    programs: &mut dyn FnMut() -> Vec<String>,
 ) -> String {
     let mut next_key = || {
         let key = keyboard::wait_for_key();
@@ -1408,7 +1409,7 @@ fn read_shell_prompt_line(
         key
     };
     let mut completer = |prefix: &str| {
-        line_editor::complete_shell_prefix(prefix, SHELL_COMMANDS, programs, KEYMAP_NAMES)
+        line_editor::complete_shell_prefix(prefix, SHELL_COMMANDS, &programs(), KEYMAP_NAMES)
     };
     match line_editor::read_line_with_completer(
         console,
@@ -1419,6 +1420,27 @@ fn read_shell_prompt_line(
     ) {
         line_editor::Outcome::Line(line) | line_editor::Outcome::Escaped(line) => line,
     }
+}
+
+/// Every completable program/app name: bundled apps (with and without the
+/// `.wisp` suffix) plus the names stored on the save disk, sorted and
+/// deduplicated. `BTreeSet` does both in one pass.
+fn completable_program_names(
+    apps: &[(String, String)],
+    save_disk: Option<&save_format::SaveDisk>,
+) -> Vec<String> {
+    let mut out = alloc::collections::BTreeSet::new();
+    for (file, _) in apps {
+        out.insert(String::from(file.strip_suffix(".wisp").unwrap_or(file.as_str())));
+        out.insert(file.clone());
+    }
+    if let Ok(saved) = crate::projects::list(save_disk) {
+        for name in saved {
+            out.insert(format!("{name}.wisp"));
+            out.insert(name);
+        }
+    }
+    out.into_iter().collect()
 }
 
 fn extract_app_description(source: &str, max_chars: usize) -> Option<String> {

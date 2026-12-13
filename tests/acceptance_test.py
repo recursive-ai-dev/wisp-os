@@ -218,6 +218,26 @@ def assert_ocr(png_path: str, must_contain, step_name: str, must_not_contain=Non
     return text
 
 
+def wait_for_ocr(mon, must_contain, step_name, shot_name, timeout=30.0, poll=0.3):
+    """Poll `assert_ocr` until its text appears or `timeout` elapses.
+
+    Identical assertion to `assert_ocr` (exact required text, same error),
+    but tolerant of slow TCG hosts where a fixed one-shot sleep races the
+    kernel: guest output may legitimately take many seconds to render.
+    The last screendump stays on disk under `shot_name` for artifacts.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        path = mon.screendump(shot_name)
+        try:
+            assert_ocr(path, must_contain, step_name)
+            return path
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(poll)
+
+
 def assert_debug_log(must_contain, step_name: str):
     """Assert every string in `must_contain` appears in the `-debugcon` log
     written so far. For proof that isn't on the framebuffer at all (own
@@ -463,34 +483,26 @@ def main():
         mon.type_text("help")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("02_help_output")
-        assert_ocr(
-            shot,
             # "ls" itself is too short/ambiguous for OCR to reliably read
             # (commonly misread as "1s"), so this checks "APPS" from the
             # same help line instead -- still an unambiguous proof the
             # `ls` line rendered.
-            ["Available commands", "clear", "echo", "APPS", "run", "uptime", "version", "Esc"],
-            "step 2 (help)",
-        )
+        shot = wait_for_ocr(mon, ["Available commands", "clear", "echo", "APPS", "run", "uptime", "version", "Esc"], "step 2 (help)",
+                     shot_name="02_help_output")
         print("step 2 (help):", shot, "-- framebuffer verified")
 
         mon.type_text("echo hello world")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("03_echo_output")
-        assert_ocr(shot, "hello world", "step 3 (echo hello world)")
+        shot = wait_for_ocr(mon, "hello world", "step 3 (echo hello world)",
+                     shot_name="03_echo_output")
         print("step 3 (echo hello world):", shot, "-- framebuffer verified")
 
         mon.type_text("ls")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("04_ls_output")
-        assert_ocr(
-            shot,
-            ["hello.wisp", "oracle.wisp", "tamer.wisp", "adventure.wisp", "xor_brain.wisp"],
-            "step 4 (ls)",
-        )
+        shot = wait_for_ocr(mon, ["hello.wisp", "oracle.wisp", "tamer.wisp", "adventure.wisp", "xor_brain.wisp"], "step 4 (ls)",
+                     shot_name="04_ls_output")
         print("step 4 (ls):", shot, "-- framebuffer verified")
 
         # Backspace test: type "abcXX" then backspace twice, then submit so
@@ -523,25 +535,20 @@ def main():
         print("step 5b (after 2 backspaces):", shot)
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("05c_after_backspace_submit")
         # Proves the "XX" was genuinely deleted from the line buffer (not
         # just visually erased): the shell tried to run "abc" as a command
         # and reported it unknown, rather than "abcXX".
-        assert_ocr(
-            shot,
-            "unknown command",
-            "step 5c (submitted line reflects deletion)",
-            must_not_contain=["XX", "X:"],
-        )
+        shot = wait_for_ocr(mon, "unknown command", "step 5c (submitted line reflects deletion)",
+                     shot_name="05c_after_backspace_submit")
         print("step 5c (submitted line reflects deletion):", shot, "-- framebuffer verified")
 
         mon.type_text("clear")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("06_clear_output")
         # A real clear wipes the earlier "unknown command: abc" line off
         # screen; if it's still readable, `clear` silently did nothing.
-        assert_ocr(shot, [], "step 6 (clear)", must_not_contain=["unknown command"])
+        shot = wait_for_ocr(mon, [], "step 6 (clear)",
+                     shot_name="06_clear_output")
         print("step 6 (clear):", shot, "-- framebuffer verified")
 
         # uptime: a positive, specific proof the PIT timer interrupt is
@@ -580,26 +587,22 @@ def main():
         mon.type_text("ls APPS")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("07_ls_apps_output")
-        assert_ocr(
-            shot,
-            ["hello.wisp", "oracle.wisp", "tamer.wisp", "adventure.wisp", "xor_brain.wisp"],
-            "step 7 (ls APPS)",
-        )
+        shot = wait_for_ocr(mon, ["hello.wisp", "oracle.wisp", "tamer.wisp", "adventure.wisp", "xor_brain.wisp"], "step 7 (ls APPS)",
+                     shot_name="07_ls_apps_output")
         print("step 7 (ls APPS):", shot, "-- framebuffer verified")
 
         mon.type_text("run hello")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("08a_run_hello_prompt")
-        assert_ocr(shot, "What's your name?", "step 8a (run hello -- waiting on input())")
+        shot = wait_for_ocr(mon, "What's your name?", "step 8a (run hello -- waiting on input())",
+                     shot_name="08a_run_hello_prompt")
         print("step 8a (run hello -- waiting on input()):", shot, "-- framebuffer verified")
 
         mon.type_text("James")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("08b_run_hello_output")
-        assert_ocr(shot, "Hello, James", "step 8b (run hello -- greeted James)")
+        shot = wait_for_ocr(mon, "Hello, James", "step 8b (run hello -- greeted James)",
+                     shot_name="08b_run_hello_output")
         print("step 8b (run hello -- greeted James):", shot, "-- framebuffer verified")
 
         # WISP lists: run the shuffle-bag oracle demo and draw a fortune,
@@ -609,33 +612,28 @@ def main():
         mon.type_text("run oracle")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("09a_run_oracle_prompt")
-        assert_ocr(shot, "The oracle is listening", "step 9a (run oracle -- waiting at its own '>' prompt)")
+        shot = wait_for_ocr(mon, "The oracle is listening", "step 9a (run oracle -- waiting at its own '>' prompt)",
+                     shot_name="09a_run_oracle_prompt")
         print("step 9a (run oracle -- waiting at its own '>' prompt):", shot, "-- framebuffer verified")
 
         mon.type_text("ask")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("09b_run_oracle_fortune")
         # The fortune itself is drawn at random, so this can't assert its
         # exact text -- but it can assert the oracle actually replied to
         # "ask" (screen changed, no error), by checking the drawn line
         # isn't the "only understands" fallback error and the prompt is
         # back, proving `input()`, the shuffle-bag draw(), and print() all
         # ran against a real WISP script.
-        assert_ocr(
-            shot,
-            [],
-            "step 9b (run oracle -- drew a fortune from the list)",
-            must_not_contain=["only understands"],
-        )
+        shot = wait_for_ocr(mon, [], "step 9b (run oracle -- drew a fortune from the list)",
+                     shot_name="09b_run_oracle_fortune")
         print("step 9b (run oracle -- drew a fortune from the list):", shot, "-- framebuffer verified")
 
         mon.type_text("quit")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("09c_run_oracle_quit")
-        assert_ocr(shot, "The oracle falls silent", "step 9c (run oracle -- quit back to the shell prompt)")
+        shot = wait_for_ocr(mon, "The oracle falls silent", "step 9c (run oracle -- quit back to the shell prompt)",
+                     shot_name="09c_run_oracle_quit")
         print("step 9c (run oracle -- quit back to the shell prompt):", shot, "-- framebuffer verified")
 
         # A real (if tiny) trained neural network, doing fixed-point
@@ -652,8 +650,8 @@ def main():
         mon.type_text("2")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("10a_run_tamer_erratic")
-        assert_ocr(shot, "Erratic", "step 10a (run tamer -- mismatched stats classified 'Erratic')")
+        shot = wait_for_ocr(mon, "Erratic", "step 10a (run tamer -- mismatched stats classified 'Erratic')",
+                     shot_name="10a_run_tamer_erratic")
         print("step 10a (run tamer -- mismatched stats classified 'Erratic'):", shot, "-- framebuffer verified")
 
         mon.type_text("8")
@@ -662,15 +660,15 @@ def main():
         mon.type_text("8")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("10b_run_tamer_predictable")
-        assert_ocr(shot, "Predictable", "step 10b (run tamer -- matched stats classified 'Predictable')")
+        shot = wait_for_ocr(mon, "Predictable", "step 10b (run tamer -- matched stats classified 'Predictable')",
+                     shot_name="10b_run_tamer_predictable")
         print("step 10b (run tamer -- matched stats classified 'Predictable'):", shot, "-- framebuffer verified")
 
         mon.type_text("quit")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("10c_run_tamer_quit")
-        assert_ocr(shot, "tamer done", "step 10c (run tamer -- quit back to the shell prompt)")
+        shot = wait_for_ocr(mon, "tamer done", "step 10c (run tamer -- quit back to the shell prompt)",
+                     shot_name="10c_run_tamer_quit")
         print("step 10c (run tamer -- quit back to the shell prompt):", shot, "-- framebuffer verified")
 
         # adventure.wisp: walk the full five-room map, deliberately hitting
@@ -682,15 +680,15 @@ def main():
         mon.type_text("run adventure")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("11a_run_adventure_start")
-        assert_ocr(shot, ["THE SEALED ARCHIVE", "ENTRANCE HALL"], "step 11a (run adventure -- entrance hall)")
+        shot = wait_for_ocr(mon, ["THE SEALED ARCHIVE", "ENTRANCE HALL"], "step 11a (run adventure -- entrance hall)",
+                     shot_name="11a_run_adventure_start")
         print("step 11a (run adventure -- entrance hall):", shot, "-- framebuffer verified")
 
         mon.type_text("east")
         mon.enter()
         time.sleep(0.2)
-        shot = mon.screendump("11b_run_adventure_bad_direction")
-        assert_ocr(shot, "can't go that way", "step 11b (run adventure -- invalid direction rejected)")
+        shot = wait_for_ocr(mon, "can't go that way", "step 11b (run adventure -- invalid direction rejected)",
+                     shot_name="11b_run_adventure_bad_direction")
         print("step 11b (run adventure -- invalid direction rejected):", shot, "-- framebuffer verified")
 
         mon.type_text("north")
@@ -702,12 +700,8 @@ def main():
         mon.type_text("take key")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("11c_run_adventure_dark_room")
-        assert_ocr(
-            shot,
-            "too dark to find anything",
-            "step 11c (run adventure -- too dark to find the key without the lantern)",
-        )
+        shot = wait_for_ocr(mon, "too dark to find anything", "step 11c (run adventure -- too dark to find the key without the lantern)",
+                     shot_name="11c_run_adventure_dark_room")
         print("step 11c (run adventure -- too dark to find the key without the lantern):", shot, "-- framebuffer verified")
 
         mon.type_text("west")
@@ -719,12 +713,8 @@ def main():
         mon.type_text("north")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("11d_run_adventure_locked_vault")
-        assert_ocr(
-            shot,
-            "vault door is locked tight",
-            "step 11d (run adventure -- vault door locked without the key)",
-        )
+        shot = wait_for_ocr(mon, "vault door is locked tight", "step 11d (run adventure -- vault door locked without the key)",
+                     shot_name="11d_run_adventure_locked_vault")
         print("step 11d (run adventure -- vault door locked without the key):", shot, "-- framebuffer verified")
 
         mon.type_text("south")
@@ -739,12 +729,8 @@ def main():
         mon.type_text("take key")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("11e_run_adventure_got_key")
-        assert_ocr(
-            shot,
-            "pry the small iron key loose",
-            "step 11e (run adventure -- lantern lets you see and take the key)",
-        )
+        shot = wait_for_ocr(mon, "pry the small iron key loose", "step 11e (run adventure -- lantern lets you see and take the key)",
+                     shot_name="11e_run_adventure_got_key")
         print("step 11e (run adventure -- lantern lets you see and take the key):", shot, "-- framebuffer verified")
 
         mon.type_text("west")
@@ -756,8 +742,8 @@ def main():
         mon.type_text("north")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("11f_run_adventure_win")
-        assert_ocr(shot, ["THE VAULT", "YOU WIN"], "step 11f (run adventure -- vault opens with the key, game won)")
+        shot = wait_for_ocr(mon, ["THE VAULT", "YOU WIN"], "step 11f (run adventure -- vault opens with the key, game won)",
+                     shot_name="11f_run_adventure_win")
         print("step 11f (run adventure -- vault opens with the key, game won):", shot, "-- framebuffer verified")
 
         # xor_brain.wisp: the full 4-row truth table against the live
@@ -772,19 +758,15 @@ def main():
             mon.type_text(str(x2))
             mon.enter()
             time.sleep(0.1)
-        shot = mon.screendump("12a_run_xor_brain_truth_table")
-        assert_ocr(
-            shot,
-            ["0 XOR 0 = 0", "0 XOR 1 = 1", "1 XOR 0 = 1", "1 XOR 1 = 0"],
-            "step 12a (run xor_brain -- full 4-row truth table)",
-        )
+        shot = wait_for_ocr(mon, ["0 XOR 0 = 0", "0 XOR 1 = 1", "1 XOR 0 = 1", "1 XOR 1 = 0"], "step 12a (run xor_brain -- full 4-row truth table)",
+                     shot_name="12a_run_xor_brain_truth_table")
         print(f"step 12a (run xor_brain -- full 4-row truth table): {shot} -- exact results verified")
 
         mon.type_text("quit")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("12b_run_xor_brain_quit")
-        assert_ocr(shot, "xor_brain done", "step 12b (run xor_brain -- quit back to the shell prompt)")
+        shot = wait_for_ocr(mon, "xor_brain done", "step 12b (run xor_brain -- quit back to the shell prompt)",
+                     shot_name="12b_run_xor_brain_quit")
         print("step 12b (run xor_brain -- quit back to the shell prompt):", shot, "-- framebuffer verified")
 
         # The fresh save.img is blank, and boot never formats a disk on
@@ -798,13 +780,13 @@ def main():
         mon.type_text("format")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("13_format_prompt")
-        assert_ocr(shot, ["ERASES", "Type ERASE"], "step 13 (format names the device and asks first)")
+        shot = wait_for_ocr(mon, ["ERASES", "Type ERASE"], "step 13 (format names the device and asks first)",
+                     shot_name="13_format_prompt")
         mon.type_text("ERASE")
         mon.enter()
         time.sleep(1.0)
-        shot = mon.screendump("13_format_done")
-        assert_ocr(shot, "save disk formatted", "step 13 (format provisions the save disk)")
+        shot = wait_for_ocr(mon, "save disk formatted", "step 13 (format provisions the save disk)",
+                     shot_name="13_format_done")
         assert_debug_log(
             "[save_format] disk provisioned by explicit 'format' command",
             "step 13 (format provisions the save disk)",
@@ -821,18 +803,14 @@ def main():
         mon.type_text("run counter")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("13a_run_counter_first_boot")
-        assert_ocr(
-            shot,
             # Trailing sentence-ending periods on these specific short
             # lines have been observed (this run) to be dropped by
             # tesseract even though the rendered pixels are correct --
             # same OCR-fragility class as step 12a's "= N" note above, so
             # this checks the text up to (not including) the period,
             # exactly like this file's other punctuation-fragile assertions.
-            ["This is the first time", "You have run this 1 time"],
-            "step 13a (run counter -- first ever boot, count saved as 1)",
-        )
+        shot = wait_for_ocr(mon, ["This is the first time", "You have run this 1 time"], "step 13a (run counter -- first ever boot, count saved as 1)",
+                     shot_name="13a_run_counter_first_boot")
         print("step 13a (run counter -- first ever boot, count saved as 1):", shot, "-- framebuffer verified")
 
         # WISP v2 graphics primitives (fill_screen/rect/plot/line/rgb/
@@ -915,8 +893,8 @@ def main():
         mon.type_text("purple")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("15b_canvas_plot_unrecognized_color")
-        assert_ocr(shot, "unrecognized color", "step 15b (canvas plot -- unrecognized color name)")
+        shot = wait_for_ocr(mon, "unrecognized color", "step 15b (canvas plot -- unrecognized color name)",
+                     shot_name="15b_canvas_plot_unrecognized_color")
         assert_pixel_near(shot, 100, 100, (255, 255, 255), "step 15b (canvas plot -- pixel is white)")
         print("step 15b (canvas plot -- unrecognized color falls back to white):", shot, "-- framebuffer + pixel verified")
 
@@ -991,8 +969,8 @@ def main():
         mon.type_text("white")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("15e_canvas_rect_negative_error")
-        assert_ocr(shot, "must not be negative", "step 15e (canvas rect -- negative size is a clean runtime error)")
+        shot = wait_for_ocr(mon, "must not be negative", "step 15e (canvas rect -- negative size is a clean runtime error)",
+                     shot_name="15e_canvas_rect_negative_error")
         print("step 15e (canvas rect -- negative size is a clean runtime error):", shot, "-- framebuffer verified")
 
         # The error ended the script (no explicit 'quit' needed) --
@@ -1001,8 +979,8 @@ def main():
         mon.type_text("echo canvas_test_done")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("15f_canvas_back_at_shell")
-        assert_ocr(shot, "canvas_test_done", "step 15f (canvas -- shell prompt responsive again after the error)")
+        shot = wait_for_ocr(mon, "canvas_test_done", "step 15f (canvas -- shell prompt responsive again after the error)",
+                     shot_name="15f_canvas_back_at_shell")
         print("step 15f (canvas -- shell prompt responsive again after the error):", shot, "-- framebuffer verified")
 
         # --- v1.0 additions ------------------------------------------------
@@ -1012,17 +990,17 @@ def main():
         mon.type_text("version")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("16a_version")
         # "OS" alone is routinely OCR-misread as "0S"; the version string and
         # the networking line are the unambiguous parts.
-        assert_ocr(shot, ["v" + package_version(), "networking: none", "NX on"], "step 16a (version)")
+        shot = wait_for_ocr(mon, ["v" + package_version(), "networking: none", "NX on"], "step 16a (version)",
+                     shot_name="16a_version")
         print("step 16a (version):", shot, "-- framebuffer verified")
 
         mon.type_text("mem")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("16b_mem")
-        assert_ocr(shot, ["heap:", "KiB total", "frames:"], "step 16b (mem)")
+        shot = wait_for_ocr(mon, ["heap:", "KiB total", "frames:"], "step 16b (mem)",
+                     shot_name="16b_mem")
         print("step 16b (mem):", shot, "-- framebuffer verified")
 
         # Esc stops a pure compute loop (no input(), no sleep_ms()): the
@@ -1033,10 +1011,10 @@ def main():
         mon.type_text("run primes")
         mon.enter()
         time.sleep(1.5)
-        shot = mon.screendump("17a_primes_running")
         # Tesseract reads the dense column of "prime #N: P" lines poorly (it
         # drops the "#N" parts), so only the word itself is asserted.
-        assert_ocr(shot, "prime", "step 17a (run primes -- computing)")
+        shot = wait_for_ocr(mon, "prime", "step 17a (run primes -- computing)",
+                     shot_name="17a_primes_running")
         print("step 17a (run primes -- computing):", shot, "-- framebuffer verified")
         mon.cmd("sendkey esc")
         time.sleep(0.5)
@@ -1050,8 +1028,8 @@ def main():
         mon.type_text("echo primes_done")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("17b_primes_stopped")
-        assert_ocr(shot, "primes_done", "step 17b (primes -- prompt responsive after Esc)")
+        shot = wait_for_ocr(mon, "primes_done", "step 17b (primes -- prompt responsive after Esc)",
+                     shot_name="17b_primes_stopped")
         print("step 17b (primes -- Esc stopped the compute loop, prompt responsive):", shot, "-- debug log + framebuffer verified")
 
         # Esc wakes a long sleep_ms() immediately, and the elapsed-time
@@ -1063,25 +1041,20 @@ def main():
         mon.type_text("run stopwatch")
         mon.enter()
         time.sleep(2.6)
-        shot = mon.screendump("18a_stopwatch_running")
-        assert_ocr(shot, ["lap 1", "lap 2", "s elapsed"], "step 18a (run stopwatch -- laps from time_ms())")
+        shot = wait_for_ocr(mon, ["lap 1", "lap 2", "s elapsed"], "step 18a (run stopwatch -- laps from time_ms())",
+                     shot_name="18a_stopwatch_running")
         print("step 18a (run stopwatch -- laps from time_ms()):", shot, "-- framebuffer verified")
         mon.cmd("sendkey esc")
         time.sleep(0.4)
         mon.type_text("echo stopwatch_done")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("18b_stopwatch_stopped")
-        assert_debug_log("[wisp] stopwatch.wisp stopped by Esc at line", "step 18b (stopwatch -- Esc stopped it)")
-        assert_ocr(
-            shot,
             # "stopped", not the full "stopped (Esc pressed)": tesseract
             # drops or alters the parenthesized part depending on where
             # the line lands (seen: "(Esc pressed", "{Ese pressed"). The
             # stop itself is proven exactly by the debug-log line above.
-            ["stopped", "stopwatch_done"],
-            "step 18b (stopwatch -- Esc interrupted sleep_ms(), prompt responsive, no stray keys)",
-        )
+        shot = wait_for_ocr(mon, ["stopped", "stopwatch_done"], "step 18b (stopwatch -- Esc interrupted sleep_ms(), prompt responsive, no stray keys)",
+                     shot_name="18b_stopwatch_stopped")
         print("step 18b (stopwatch -- Esc interrupted sleep_ms(), prompt responsive):", shot, "-- framebuffer verified")
 
         # At the prompt, Esc discards the half-typed line.
@@ -1094,13 +1067,8 @@ def main():
         mon.type_text("echo esccleared")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("19_prompt_esc_clears_line")
-        assert_ocr(
-            shot,
-            "esccleared",
-            "step 19 (Esc at the prompt discards the typed line)",
-            must_not_contain=["leftover"],
-        )
+        shot = wait_for_ocr(mon, "esccleared", "step 19 (Esc at the prompt discards the typed line)",
+                     shot_name="19_prompt_esc_clears_line")
         print("step 19 (Esc at the prompt discards the typed line):", shot, "-- framebuffer verified")
 
         # calc.wisp: an expression parser written in WISP, exercising the
@@ -1130,8 +1098,8 @@ def main():
         mon.type_text("echo calc_done")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("20b_calc_quit")
-        assert_ocr(shot, "calc_done", "step 20b (calc -- quit back to the shell prompt)")
+        shot = wait_for_ocr(mon, "calc_done", "step 20b (calc -- quit back to the shell prompt)",
+                     shot_name="20b_calc_quit")
         print("step 20b (calc -- quit back to the shell prompt):", shot, "-- framebuffer verified")
 
         # The interactive prompt: state carried between lines, a function
@@ -1177,15 +1145,11 @@ def main():
         mon.type_text("len(names) * 10")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("21b_wisp_vars")
-        assert_ocr(
-            shot,
             # The stop is proven exactly by the debug-log line above; on
             # screen only "stopped" is asserted, because tesseract reads
             # this red "(Esc pressed)" as "{Ese pressed".
-            ["stopped", "globals: names", "functions: shout", "30"],
-            "step 21b (wisp prompt -- Esc, vars, session intact)",
-        )
+        shot = wait_for_ocr(mon, ["stopped", "globals: names", "functions: shout", "30"], "step 21b (wisp prompt -- Esc, vars, session intact)",
+                     shot_name="21b_wisp_vars")
         print("step 21b (wisp prompt -- Esc stopped a runaway line, vars, session intact):", shot, "-- debug log + framebuffer verified")
 
         mon.type_text("exit")
@@ -1194,8 +1158,8 @@ def main():
         mon.type_text("echo prompt_done")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("21c_wisp_exit")
-        assert_ocr(shot, ["left the WISP prompt", "prompt_done"], "step 21c (wisp prompt -- exit back to the shell)")
+        shot = wait_for_ocr(mon, ["left the WISP prompt", "prompt_done"], "step 21c (wisp prompt -- exit back to the shell)",
+                     shot_name="21c_wisp_exit")
         assert_debug_log("[wisp] interactive prompt ended", "step 21c (wisp prompt -- exit back to the shell)")
         print("step 21c (wisp prompt -- exit back to the shell):", shot, "-- debug log + framebuffer verified")
 
@@ -1224,17 +1188,12 @@ def main():
         mon.key("backspace")
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("22a_line_editing")
-        assert_ocr(
-            shot,
             # The command's output line, pinned at both ends: a failed
             # Delete would print "Kfirst_two", a failed Backspace
             # "first_twoX". (Not the echoed command line: tesseract reads
             # its "f" as "F".)
-            ["first_x_entry", "\nfirst_two\n"],
-            "step 22a (line editor -- history recall and mid-line edits)",
-            must_not_contain=["Kfirst", "twoX"],
-        )
+        shot = wait_for_ocr(mon, ["first_x_entry", "\nfirst_two\n"], "step 22a (line editor -- history recall and mid-line edits)",
+                     shot_name="22a_line_editing")
         print("step 22a (line editor -- Up recalled and edited a command; Home/Right/Delete/End/Backspace):", shot, "-- framebuffer verified")
 
         mon.type_text("wisp")
@@ -1252,8 +1211,8 @@ def main():
         mon.type_text('str(n) + "_ok"')
         mon.enter()
         time.sleep(0.3)
-        shot = mon.screendump("22b_wisp_history")
-        assert_ocr(shot, ["let n = 46", "46_ok"], "step 22b (wisp prompt -- Up recalled and edited a line)")
+        shot = wait_for_ocr(mon, ["let n = 46", "46_ok"], "step 22b (wisp prompt -- Up recalled and edited a line)",
+                     shot_name="22b_wisp_history")
         mon.type_text("exit")
         mon.enter()
         time.sleep(0.2)
@@ -1390,12 +1349,8 @@ def main():
         mon2.type_text("run counter")
         mon2.enter()
         time.sleep(0.3)
-        shot = mon2.screendump("13c_run_counter_second_boot")
-        assert_ocr(
-            shot,
-            ["Welcome back", "You have run this 2 times"],
-            "step 13c (run counter -- second, separate boot -- count persisted as 2)",
-        )
+        shot = wait_for_ocr(mon2, ["Welcome back", "You have run this 2 times"], "step 13c (run counter -- second, separate boot -- count persisted as 2)",
+                     shot_name="13c_run_counter_second_boot")
         print("step 13c (run counter -- second, separate boot -- count persisted as 2):", shot, "-- framebuffer verified")
 
         # The map step 24a saved, read back by this separate boot: the

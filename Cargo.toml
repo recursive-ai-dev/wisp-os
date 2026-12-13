@@ -1,6 +1,6 @@
 [package]
 name = "wisp-os"
-version = "1.5.0"
+version = "1.5.1"
 edition = "2021"
 description = "WISP OS: a from-scratch x86_64 UEFI kernel and shell running the WISP scripting language. No networking, by design."
 
@@ -49,6 +49,11 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 opt-level = "s"
+# Note: overflow checks are NOT enabled here (they are in tests/host's
+# release profile), so every piece of arithmetic reachable from a script
+# -- operators and builtins alike -- must be checked_*/wrapping_*/i128 by
+# construction. The host conformance suite runs with overflow-checks on
+# precisely to catch any path that regresses on that invariant.
 # At this opt-level (and worse with LTO on), LLVM's loop-idiom-recognize
 # pass rewrites the CStr16 length-scanning loop used internally by the
 # `uefi` crate into a call to libc's `wcslen`, which does not exist in this
